@@ -1,60 +1,57 @@
 #!/usr/bin/env python3
 """
-Embed trajectories with a trained TSMini encoder and search them.
+Search Beijing trajectories with TSMini embeddings stored in the project database.
 
-Run from inside the TSMini folder (venv active). Needs prepare_rome.py next to it
-(for the exact Frechet function) and the patched config.py (dataset 'rome').
+Everything is read from and written to PostgreSQL (docker compose service 'db'), no local files:
+  data.dataset / data.trajectory   the trajectories (Web-Mercator metres)
+  tsmini.file                      the trained model (exp/snapshots/<prefix>_trajsimi_TSMini_<measure>_best.pt)
+  tsmini.embedding                 one 128-number vector per trajectory, written by `embed`
 
-  python search_rome.py embed                       # embed every trajectory, cache to exp/
-  python search_rome.py query --idx 5 --k 10        # most similar trajectories to #5
-  python search_rome.py query --idx 5 --plot q.png  # ... and draw them on a map
-  python search_rome.py eval  --nq 200              # how well does embedding search match exact search?
+Run from inside the TSMini folder (venv active, database running):
+
+  python search.py embed                       # embed every trajectory with the model in tsmini.file
+  python search.py query --idx 5 --k 10        # most similar trajectories to #5
+  python search.py query --idx 5 --plot q.png  # ... and draw them on a map
+  python search.py eval  --nq 200              # how well does embedding search match exact search?
 
 How it works: the encoder maps each trajectory to a 128-number vector; TSMini was
 trained so that the L1 distance between two vectors approximates the Frechet distance
 between the trajectories. So "most similar trajectories" = nearest vectors.
+Connection settings come from the PG* environment variables (default localhost:5433).
 """
 import argparse
-import os
 import sys
 import time
 
-import h5py
 import numpy as np
-import torch
 from numba import njit, prange
 
 from config import Config
 from utils.cellspace import create_cellspace
+from utils import db
+from utils.db import connect as _db_connection
 from utils.traj import preprocess_traj, padding_traj
-from model.tsmini import TSMini
-from prepare_rome import frechet  # exact discrete Frechet (numba)
+from prepare_data import frechet  # exact discrete Frechet (numba)
 
 
 # ----------------------------------------------------------------------------- data
-def load_all(h5_path):
-    prefix = os.path.basename(h5_path).removesuffix(".h5")
-    if prefix == "beijing_20200" or os.environ.get("TRAINING_DATA_SOURCE", "").lower() in ("db", "database") or os.environ.get("PGHOST"):
-        from utils.data_loader import _db_connection
-        # The training loader intentionally selects the 10,000-trajectory slice; search needs the full dataset.
-        with _db_connection() as conn, conn.cursor() as cur:
-            cur.execute("SELECT merc_range FROM data.dataset WHERE name = %s", (prefix,))
-            row = cur.fetchone()
-            if row is None:
-                raise RuntimeError(f"Dataset {prefix!r} is not imported into data.dataset")
-            merc_range = list(row[0])
-            cur.execute("""SELECT idx, (dp).path[1], ST_X((dp).geom), ST_Y((dp).geom)
-                           FROM (SELECT idx, ST_DumpPoints(geom) AS dp FROM data.trajectory WHERE dataset = %s) q
-                           ORDER BY idx, (dp).path[1]""", (prefix,))
-            grouped = {}
-            for idx, _, x, y in cur:
-                grouped.setdefault(idx, []).append([x, y])
-        return [np.asarray(grouped[i]) for i in sorted(grouped)], merc_range
-    with h5py.File(h5_path, "r") as f:
-        n = int(f.attrs["n"])
-        merc_range = f.attrs["merc_range"][()].tolist()
-        trajs = [f[f"/trajs_merc/{i}"][:] for i in range(n)]
-    return trajs, merc_range
+def load_all(prefix):
+    """All trajectories of the dataset, ordered by idx, and the dataset's merc_range."""
+    with _db_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT n, merc_range FROM data.dataset WHERE name = %s", (prefix,))
+        row = cur.fetchone()
+        if row is None:
+            raise RuntimeError(f"Dataset {prefix!r} is not imported into data.dataset")
+        # The training loader selects only the 10,000-trajectory slice; search needs the full dataset.
+        cur.execute("""SELECT idx, ST_X((dp).geom), ST_Y((dp).geom)
+                       FROM (SELECT idx, ST_DumpPoints(geom) AS dp FROM data.trajectory WHERE dataset = %s) q
+                       ORDER BY idx, (dp).path[1]""", (prefix,))
+        grouped = {}
+        for idx, x, y in cur:
+            grouped.setdefault(idx, []).append([x, y])
+    if sorted(grouped) != list(range(row[0])):
+        raise RuntimeError(f"{prefix}: data.trajectory does not hold idx 0..{row[0] - 1}")
+    return [np.asarray(grouped[i]) for i in range(row[0])], list(row[1])
 
 
 def pad_all(trajs):
@@ -74,68 +71,72 @@ def exact_one_to_all(q, lq, P, L):
     return out
 
 
-# ----------------------------------------------------------------------------- model
-def checkpoint_path():
-    return f"{Config.checkpoint_dir}/{Config.dataset_prefix}_trajsimi_{Config.trajsimi_encoder_name}_" \
-           f"{Config.trajsimi_measure_fn_name}_best{Config.dumpfile_uniqueid}.pt"
+# ----------------------------------------------------------------------------- model and embeddings
+def checkpoint_name():
+    return f"{Config.dataset_prefix}_trajsimi_{Config.trajsimi_encoder_name}_"            f"{Config.trajsimi_measure_fn_name}_best{Config.dumpfile_uniqueid}.pt"
 
 
-def load_model(ckpt):
+def load_model():
+    """The trained encoder from tsmini.file (saved there by train_trajsimi.py)."""
+    from model.tsmini import TSMini
     model = TSMini().to(Config.device)
-    model.load_state_dict(torch.load(ckpt, map_location=Config.device)["encoder"])
+    model.load_state_dict(db.load_torch(f"{Config.checkpoint_dir}/{checkpoint_name()}", map_location=Config.device)["encoder"])
     model.eval()
     return model
 
 
-@torch.no_grad()
 def embed(model, trajs, space, bs=256):
+    import torch
     outs = []
-    for s in range(0, len(trajs), bs):
-        batch = [preprocess_traj(t.tolist(), space, 0) for t in trajs[s : s + bs]]
-        x, l = padding_traj(batch)
-        x = torch.tensor(x, dtype=torch.float).to(Config.device)
-        l = torch.tensor(l, dtype=torch.long).to(Config.device)
-        outs.append(model(x, l).cpu())
-        if (s // bs) % 20 == 0:
-            print(f"  embedded {min(s + bs, len(trajs))}/{len(trajs)}", flush=True)
-    return torch.cat(outs).numpy()
+    with torch.no_grad():
+        for s in range(0, len(trajs), bs):
+            batch = [preprocess_traj(t.tolist(), space, 0) for t in trajs[s : s + bs]]
+            x, l = padding_traj(batch)
+            x = torch.tensor(x, dtype=torch.float).to(Config.device)
+            l = torch.tensor(l, dtype=torch.long).to(Config.device)
+            outs.append(model(x, l).cpu())
+            if (s // bs) % 20 == 0:
+                print(f"  embedded {min(s + bs, len(trajs))}/{len(trajs)}", flush=True)
+    return torch.cat(outs).numpy().astype(np.float32)
 
 
-def get_embeddings(trajs, space, force=False):
-    if Config.dataset_prefix == "beijing_20200":
-        from utils.data_loader import _db_connection
-        with _db_connection() as conn, conn.cursor() as cur:
-            cur.execute("""SELECT model, idx, embedding FROM tsmini.embedding
-                           WHERE dataset = %s ORDER BY model, idx""", (Config.dataset_prefix,))
-            rows = cur.fetchall()
-        if not rows:
-            raise RuntimeError("Beijing embeddings are missing from tsmini.embedding; import the model ZIP first")
-        models = {row[0] for row in rows}
-        if len(models) != 1 or len(rows) != len(trajs):
-            raise RuntimeError(f"Expected one complete Beijing embedding set; found models={models}, rows={len(rows)}")
-        embeddings = np.empty((len(rows), len(rows[0][2])), dtype=np.float32)
-        for _, idx, embedding in rows:
-            embeddings[idx] = embedding
-        print(f"loaded database embeddings {embeddings.shape} (model {next(iter(models))})")
-        return embeddings
+def save_embeddings(prefix, model_name, E):
+    """Replace this model's rows in tsmini.embedding."""
+    with _db_connection() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM tsmini.embedding WHERE dataset = %s AND model = %s", (prefix, model_name))
+        with cur.copy("COPY tsmini.embedding (dataset, model, idx, embedding) FROM STDIN WITH (FORMAT binary)") as copy:
+            copy.set_types(["text", "text", "int4", "float4[]"])
+            for i, e in enumerate(E):
+                copy.write_row((prefix, model_name, i, e.tolist()))
+    print(f"saved {E.shape[0]} x {E.shape[1]} embeddings to tsmini.embedding (model {model_name})")
 
-    ckpt = checkpoint_path()
-    if not os.path.exists(ckpt):
-        sys.exit(f"checkpoint not found: {ckpt}")
-    cache = f"{Config.root_dir}/exp/embeddings_{Config.dataset_prefix}.npz"
-    stamp = os.path.getmtime(ckpt)
-    if os.path.exists(cache) and not force:
-        z = np.load(cache)
-        if float(z["stamp"]) == stamp and len(z["emb"]) == len(trajs):
-            print(f"loaded cached embeddings {z['emb'].shape} from {cache}")
-            return z["emb"]
+
+def mode_embed(trajs, merc_range):
+    space = create_cellspace(*merc_range, Config.cell_size, Config.cell_size, Config.cellspace_buffer)
+    model = load_model()
     print(f"embedding {len(trajs)} trajectories on {Config.device} ...")
     t0 = time.time()
-    E = embed(load_model(ckpt), trajs, space)
+    E = embed(model, trajs, space)
     print(f"done in {time.time() - t0:.1f}s")
-    np.savez(cache, emb=E, stamp=stamp)
-    print(f"saved {cache}")
-    return E
+    save_embeddings(Config.dataset_prefix, checkpoint_name(), E)
+
+
+def get_embeddings(prefix, n):
+    with _db_connection() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT model, idx, embedding FROM tsmini.embedding
+                       WHERE dataset = %s ORDER BY model, idx""", (prefix,))
+        rows = cur.fetchall()
+    if not rows:
+        raise RuntimeError(f"{prefix} embeddings are missing from tsmini.embedding; run `python search.py embed` "
+                           "or restore the database dump first")
+    models = {row[0] for row in rows}
+    if len(models) != 1 or len(rows) != n:
+        raise RuntimeError(f"Expected one complete {prefix} embedding set; found models={models}, rows={len(rows)}")
+    embeddings = np.empty((len(rows), len(rows[0][2])), dtype=np.float32)
+    for _, idx, embedding in rows:
+        embeddings[idx] = embedding
+    print(f"loaded database embeddings {embeddings.shape} (model {next(iter(models))})")
+    return embeddings
 
 
 def l1_to_all(E, q):
@@ -224,7 +225,7 @@ def mode_eval(args, trajs, E, P, L):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=["embed", "query", "eval"])
-    ap.add_argument("--dataset", default="rome")
+    ap.add_argument("--dataset", default="beijing", choices=["beijing"])
     ap.add_argument("--measure", default="frechet")
     ap.add_argument("--idx", type=int, default=0, help="query trajectory index (query mode)")
     ap.add_argument("--k", type=int, default=10)
@@ -232,15 +233,14 @@ def main():
     ap.add_argument("--plot", default="", help="save a map of the query and its neighbours to this png")
     ap.add_argument("--nq", type=int, default=200, help="number of queries (eval mode)")
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--reembed", action="store_true")
     args = ap.parse_args()
 
     Config.update({"dataset": args.dataset, "trajsimi_measure_fn_name": args.measure})
-    trajs, merc_range = load_all(Config.dataset_file + ".h5")
-    space = create_cellspace(*merc_range, Config.cell_size, Config.cell_size, Config.cellspace_buffer)
-    E = get_embeddings(trajs, space, force=args.reembed)
+    trajs, merc_range = load_all(Config.dataset_prefix)
     if args.mode == "embed":
+        mode_embed(trajs, merc_range)
         return
+    E = get_embeddings(Config.dataset_prefix, len(trajs))
     if args.mode == "query" and not (0 <= args.idx < len(trajs)):
         sys.exit(f"--idx must be in 0..{len(trajs) - 1}")
     P, L = pad_all(trajs)

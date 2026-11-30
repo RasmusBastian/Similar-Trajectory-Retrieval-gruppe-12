@@ -9,7 +9,7 @@ from functools import partial
 
 from model.lambdaloss import lambdaLoss
 from config import Config as Config
-from utils import tool_funcs
+from utils import db, tool_funcs
 from utils.data_loader import read_trajsimi_simi_dataset, read_trajsimi_traj_dataset, TrajSimiDatasetTraining
 from utils.traj import *
 from utils.cellspace import *
@@ -31,7 +31,7 @@ class TrajSimi:
         training_batch_size = min(len_dataset_trains, Config.trajsimi_batch_size)
         train_dataset = TrajSimiDatasetTraining(self.dic_datasets['trains_traj'], training_batch_size)
         
-        duplicate_short_tolerance = Config.traj_duplicate_short_tolerance if Config.dataset == 'xian' else 0
+        duplicate_short_tolerance = 0
         self.train_dataloader = DataLoader(train_dataset,
                                            batch_size = 1, 
                                            shuffle = False, 
@@ -147,7 +147,7 @@ class TrajSimi:
                 best_hr_eval = hr_eval_ep
                 bad_counter = 0
                 best_state = copy.deepcopy(self.encoder.state_dict())
-                torch.save({"encoder": self.encoder.state_dict()}, self.checkpoint_filepath)
+                db.save_torch(self.checkpoint_filepath, {"encoder": self.encoder.state_dict()})
             else:
                 bad_counter += 1
 
@@ -188,7 +188,7 @@ class TrajSimi:
         datasets_simi = torch.tensor(datasets_simi, device = Config.device, dtype = torch.float)
         datasets_simi = (datasets_simi + datasets_simi.T) / max_distance
 
-        duplicate_short_tolerance = Config.traj_duplicate_short_tolerance if Config.dataset == 'xian' else 0
+        duplicate_short_tolerance = 0
         dataloader = DataLoader(datasets,
                                 batch_size = Config.trajsimi_batch_size, 
                                 shuffle = False,

@@ -1,6 +1,6 @@
 -- TrajCL (contrastive trajectory similarity learning, see TrajCL/): trained models and outputs.
--- Filled by TrajCL/import_to_db.py (docker compose run --rm --build trajcl-import).
--- Also run by that script, so it must stay re-runnable (IF NOT EXISTS / OR REPLACE).
+-- Written and read directly by TrajCL's scripts (TrajCL/utils/db.py); see TrajCL/train_pipeline.py.
+-- Keep it re-runnable (IF NOT EXISTS / OR REPLACE).
 --
 -- TrajCL shares trajectories and ground truth in the data schema with TSMini.
 
@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS trajcl.test_trajectory (
     PRIMARY KEY (dataset, variant, rate, role, idx)
 );
 
--- Output: embedding of every trajectory from a fine-tuned model (exp/embeddings_<dataset>.npz, made by TrajCL/embed.py).
+-- Output: embedding of every trajectory from a fine-tuned model (TrajCL/embed.py).
 -- The L1 distance between two embeddings approximates the measure the model was fine-tuned on.
 CREATE TABLE IF NOT EXISTS trajcl.embedding (
     dataset   TEXT NOT NULL,
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS trajcl.embedding (
     FOREIGN KEY (dataset, idx) REFERENCES data.trajectory ON DELETE CASCADE
 );
 
--- Output: training logs (exp/log/*.log)
+-- Output: training logs (train.py, train_trajsimi.py, train_pipeline.py)
 CREATE TABLE IF NOT EXISTS trajcl.training_log (
     file_name TEXT PRIMARY KEY,
     content   TEXT NOT NULL
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS trajcl.training_log (
 --   data/<dataset>_cell100_cellspace.pkl, data/<dataset>_cell100_embdim*_embs.pkl   cell space + node2vec cell embeddings
 --   exp/snapshots/<dataset>_node2vec_*.pt, <dataset>_TrajCL_best.pt                 node2vec and pre-trained model
 --   exp/snapshots/<dataset>_trajsimi_*.pt                                          fine-tuned model
--- Written back to disk by: docker compose run --rm --build trajcl-import --restore
+-- Written and read directly by TrajCL (utils/db.py).
 CREATE TABLE IF NOT EXISTS trajcl.file (
     path        TEXT PRIMARY KEY,
     size        BIGINT NOT NULL,

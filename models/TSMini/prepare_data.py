@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Convert the Rome map-matched file (matching_result.csv) into the two files
-TSMini's train_trajsimi.py reads:
+Convert the map-matched Beijing CSV (made by export_beijing.py) into the two files
+that import_to_db.py loads into the database (data.dataset, data.trajectory,
+data.ground_truth), from where TSMini's train_trajsimi.py reads them:
 
-    data/rome_20200.h5                          trajectories (Web-Mercator metres)
-    data/rome_20200_traj_simi_dict_<measure>.pkl  ground-truth distance matrices
+    data/beijing_20200.h5                          trajectories (Web-Mercator metres)
+    data/beijing_20200_traj_simi_dict_<measure>.pkl  ground-truth distance matrices
 
-Layout was taken from TSMini's own loader (utils/data_loader.py):
+Layout follows TSMini's original file loader:
   * h5 attrs: 'n' (number of trajectories), 'merc_range' = [x_min, x_max, y_min, y_max]
   * h5 datasets: /trajs_merc/<i>  -> array of shape (len, 2)
   * TSMini uses 10,000 trajectories starting at index int(0.7 * n):
@@ -17,7 +18,7 @@ Layout was taken from TSMini's own loader (utils/data_loader.py):
 
 Usage (inside the TSMini folder, venv active):
     uv pip install numba
-    python prepare_rome.py --matching /path/to/matching_result.csv
+    python prepare_data.py                      # reads data/beijing_matching_result.csv
 """
 import argparse
 import csv
@@ -79,7 +80,7 @@ def write_h5(trajs, path):
 
 
 # --------------------------------------------------------------------------- #
-# Distance measures (Euclidean in the Mercator plane, like the Porto pipeline)
+# Distance measures (Euclidean in the Web-Mercator plane)
 # --------------------------------------------------------------------------- #
 @njit(cache=True)
 def _d(a, i, b, j):
@@ -189,9 +190,10 @@ def simi_matrix(fn, trajs, name):
 # --------------------------------------------------------------------------- #
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--matching", required=True, help="path to matching_result.csv")
+    ap.add_argument("--matching", default="data/beijing_matching_result.csv",
+                    help="map-matched CSV from export_beijing.py")
     ap.add_argument("--out_dir", default="data")
-    ap.add_argument("--prefix", default="rome_20200")
+    ap.add_argument("--prefix", default="beijing_20200")
     ap.add_argument("--measures", nargs="+", default=["frechet"], choices=list(MEASURES))
     ap.add_argument("--min_len", type=int, default=20)   # Config.min_traj_len
     ap.add_argument("--max_len", type=int, default=200)  # Config.max_traj_len

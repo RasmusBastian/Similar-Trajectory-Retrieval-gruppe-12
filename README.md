@@ -62,20 +62,15 @@ There are no Harbin road-network or travel-time tables in the project database.
 ### Local database setup
 
 Compose starts PostgreSQL with PostGIS. The `dbdata` named volume persists rows between container restarts; `docker compose down` keeps it, while `docker compose down -v` deletes it. SQL files in `database/db/init/` run only when that volume is first created. They create the PostGIS extension, the shared `data` schema, and the `tsmini` and `trajcl` model schemas, with their tables, indexes, and similarity functions; they do not seed dataset rows.
-If you already have a database volume from before the shared `data` schema was introduced, apply `database/db/migrations/20261120_shared_data_schema.sql` once, then run both import jobs once to refresh their similarity functions:
-
-```powershell
-Get-Content database/db/migrations/20261120_shared_data_schema.sql | docker compose exec -T db psql -U str -d trajectories
-docker compose run --rm --build tsmini-import --prefix beijing_20200
-docker compose run --rm --build trajcl-import --prefix beijing_20200
-```
+If your database volume is older than the shared `data` schema, start from a fresh volume (`docker compose down -v`,
+then `docker compose up -d db`) and restore the team's database dump (see below).
 
 | Connection location | Host | Port | Database | User / password |
 |---|---|---:|---|---|
 | Windows/macOS/Linux host or database client | `localhost` | `5433` | `trajectories` | `str` / `str` |
 | Another Compose service | `db` | `5432` | `trajectories` | `str` / `str` |
 
-The local database inspected on 2026-11-20 is PostgreSQL 17.6 with PostGIS 3.5.3. Default `docker compose up -d` runs the database only. The API and import jobs are optional Compose profiles/one-off services.
+The local database inspected on 2026-11-20 is PostgreSQL 17.6 with PostGIS 3.5.3. Default `docker compose up -d` runs the database only. The API and the `tsmini-import` job are optional Compose profiles/one-off services.
 
 ### Schema ownership and tables
 
@@ -89,11 +84,11 @@ The `data` schema owns datasets, trajectories and ground truth shared by all mod
 | `data` | `ground_truth` | Full symmetric distance matrices, stored as one `REAL[]` per trajectory row and split. References the measure set and trajectory. |
 | `tsmini` | `embedding` | TSMini vector per `(dataset, model, idx)`; a 128-number `REAL[]` for the current model, referencing `data.trajectory`. |
 | `tsmini` | `file` | Checkpoints/other TSMini artifacts as `BYTEA`, with path and size. |
-| `tsmini` | `training_log` | Imported TSMini log text, keyed by filename. |
+| `tsmini` | `training_log` | TSMini training log text, keyed by filename. |
 | `trajcl` | `test_trajectory` | Robustness inputs keyed by dataset, variant, rate, role and index; references `data.dataset`. |
 | `trajcl` | `embedding` | TrajCL vector per `(dataset, model, idx)`; a 256-number `REAL[]` referencing `data.trajectory`. |
 | `trajcl` | `file` | Cell-space data, node2vec cell embeddings, and trained checkpoints as `BYTEA`. |
-| `trajcl` | `training_log` | Imported TrajCL log text, keyed by filename. |
+| `trajcl` | `training_log` | TrajCL training and pipeline log text, keyed by filename. |
 
 Both schemas expose a `similar(dataset, idx, k, model)` function. It ranks stored vectors by L1 distance and returns rank, trajectory index, L1 distance, and WGS84 geometry. `models/scripts/query_models.py` also calculates exact discrete Fréchet distance in PostGIS and reports top-k overlap and top-candidate reranking recall.
 
@@ -112,24 +107,38 @@ The inspected local database contains only the Beijing dataset `beijing_20200`:
 | `tsmini.file` / `trajcl.file` | 1 TSMini artifact; 5 TrajCL artifacts/checkpoints |
 | `tsmini.training_log` / `trajcl.training_log` | 1 TSMini log; 7 TrajCL logs |
 
-At inspection, PostgreSQL reported a total database size of 887 MB. Counts and size can change if new data or model runs are imported.
+At inspection, PostgreSQL reported a total database size of 887 MB. Counts and size change when models are trained again.
 
-### Beijing data for TSMini and TrajCL
+### Getting the data: restore the database dump
 
-Start PostgreSQL, then download a dataset zip and import it. Import verifies the zip in a temporary folder,
-loads it into PostgreSQL, and removes the temporary files. It does not populate `models/TSMini/data` or `models/TrajCL/data`.
+The team shares everything as one PostgreSQL dump in the team's Google Drive folder: the Beijing trajectories and
+ground truth, TrajCL's test sets and node2vec cell embeddings, all trained models, embeddings and training logs.
+Put the `.dump` and its `.sha256` file in `database/shared/` (ignored by git), then:
 
 ```powershell
 docker compose up -d db
-python database/scripts/share_data.py import "C:\path\to\beijing_20200_<date>_<name>.zip"
+python database/scripts/database_dump.py restore database/shared/beijing_20200_<date>.dump
 ```
 
-TSMini trajectories and Fréchet ground truth go into `data.dataset`, `data.trajectory`, and
-`data.ground_truth`; TrajCL's bundled test inputs are split into rows in `trajcl.test_trajectory`. Beijing model
-commands use PostgreSQL as their input source. The query command does not need local dataset or checkpoint files.
+Restore checks the checksum and replaces the contents of the local `trajectories` database. After that, every
+command below runs without any local data files.
 
-Beijing model loaders select PostgreSQL automatically. The connection defaults to localhost port 5433, database
-`trajectories`, user/password `str`. Override these in PowerShell only if your Docker database uses different settings:
+### Everything runs from the database
+
+TSMini and TrajCL read their inputs from the database and write every result straight back to it; no command reads
+or writes local dataset, checkpoint or log files.
+
+| Command | Reads | Writes |
+|---|---|---|
+| TSMini `train_trajsimi.py --dataset beijing` | `data.*` | model in `tsmini.file`, log in `tsmini.training_log` |
+| TSMini `search.py embed` | `data.trajectory`, model in `tsmini.file` | `tsmini.embedding` |
+| TSMini `search.py query` / `eval` | `data.trajectory`, `tsmini.embedding` | nothing |
+| TrajCL `train_pipeline.py --dataset beijing` | `data.*`, `trajcl.*` | test sets, cell embeddings, models, embeddings and logs in `trajcl.*` |
+
+Run TSMini's scripts from `models/TSMini/` and TrajCL's from `models/TrajCL/`. TrajCL's pipeline skips every step
+whose output is already in the database (see `models/TrajCL/readme.md`). The connection defaults to localhost port
+5433, database `trajectories`, user/password `str`. Override these in PowerShell only if your Docker database uses
+different settings:
 
 ```powershell
 $env:PGHOST = "localhost"
@@ -137,49 +146,21 @@ $env:PGPORT = "5433"
 $env:PGUSER = "str"
 $env:PGPASSWORD = "str"
 $env:PGDATABASE = "trajectories"
-$env:TRAINING_DATA_SOURCE = "db"
 ```
 
-Run TrajCL's full pipeline with `python models/TrajCL/train_pipeline.py --dataset beijing` from the repository
-root. It checks PostgreSQL for completed stages and saves newly generated model artifacts to the database.
-TSMini training can be run with `python train_trajsimi.py --dataset beijing` from `models/TSMini/`.
+Building the dataset itself is only needed for a new dataset: `models/TSMini/export_beijing.py` ->
+`models/TSMini/prepare_data.py` -> `docker compose run --rm --build tsmini-import`.
 
-### Sharing data and models with the team
+### Sharing your results: make a new dump
 
-Datasets and trained models are too big for git, so they are shared as one zip per dataset in the team's
-Google Drive folder. `database/scripts/share_data.py` only needs plain Python (no venv):
-
-```bash
-python database/scripts/share_data.py pack --prefix beijing_20200   # -> database/shared/beijing_20200_<date>_<name>.zip, upload it
-python database/scripts/share_data.py list database/shared/<file>.zip         # who packed it, which models are inside
-python database/scripts/share_data.py import database/shared/<file>.zip       # load into your local database; no local data copies
-```
-
-Workflow: download the newest zip → import → train your part → `pack` → upload. The zip holds the trajectories,
-ground truth, TrajCL's node2vec cell embeddings, all trained models (`.pt`), embeddings and logs, each with a
-checksum. `import` leaves no local data copies; use `unpack` only when a workflow explicitly requires local files.
-Model file names are fixed, so **agree who trains which model** before starting, otherwise two people's checkpoints
-of the same model conflict.
-
-### Sharing an exact database snapshot
-
-The full PostgreSQL snapshot includes the Beijing training inputs, trained model files, embeddings, test inputs,
-and logs. Create and checksum a fresh compressed snapshot with:
+After training, create a fresh, checksummed dump and upload both files to the shared folder:
 
 ```powershell
-python database/scripts/database_dump.py dump database/shared/beijing_20200_20261117.dump
+python database/scripts/database_dump.py dump database/shared/beijing_20200_<date>.dump
 ```
 
-Share both the `.dump` and adjacent `.sha256` file. A teammate starts PostgreSQL, puts both files in `database/shared/`,
-then restores the snapshot with:
-
-```powershell
-docker compose up -d db
-python database/scripts/database_dump.py restore database/shared/beijing_20200_20261117.dump
-```
-
-Restore replaces the contents of that local `trajectories` database. The script checks the checksum and streams the
-archive into PostgreSQL without unpacking it to a data folder.
+Model names are fixed (e.g. `exp/snapshots/beijing_20200_TrajCL_best.pt`), so **agree who trains which model**
+before starting, and restore the newest dump before you train, otherwise one person's results replace another's.
 
 ### Querying the trained models
 
@@ -193,8 +174,7 @@ python models/scripts/query_models.py --model trajcl --idx 210
 Replace `210` with a trajectory index from `0` to `49933`. Use `--k 5` to show 5 embedding matches or `--rerank 100` to rerank the nearest 100 embedding candidates. The query is by an existing trajectory index, not a new raw GPS route.
 
 TSMini inputs use `data.dataset`, `data.trajectory`, and `data.ground_truth`. TrajCL's robustness inputs
-use `trajcl.test_trajectory`; cell-space data and model files
-are stored in `trajcl.file`. Set `PGHOST=localhost` and `TRAINING_DATA_SOURCE=db` to load model inputs from PostgreSQL.
+use `trajcl.test_trajectory`; cell-space data and model files are stored in `trajcl.file`.
 
 ## C#
 
@@ -227,4 +207,4 @@ pip install -r requirements.txt
 python smoke_test.py
 ```
 
-The database import jobs run in Docker and do not require installing the model dependencies on the host.
+The `tsmini-import` job runs in Docker and does not require installing the model dependencies on the host.

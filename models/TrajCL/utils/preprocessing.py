@@ -1,3 +1,5 @@
+# TrajCL preprocessing: cell space + node2vec cell embeddings, robustness test sets, and the EDwP/
+# traj_dist ground-truth helpers used by smoke_test.py. Inputs and outputs live in the database (utils/db.py).
 import sys
 sys.path.append('..')
 import os
@@ -6,9 +8,6 @@ import time
 import random
 import logging
 import torch
-import pickle
-import pandas as pd
-from ast import literal_eval
 import numpy as np
 try:
     import traj_dist.distance as tdist
@@ -18,50 +17,11 @@ import multiprocessing as mp
 from functools import partial
 
 from config import Config
-from utils import tool_funcs
+from utils import db, tool_funcs
 from utils.cellspace import CellSpace
 from utils.tool_funcs import lonlat2meters
 from model.node2vec_ import train_node2vec
 from utils.edwp import edwp
-from utils.data_loader import read_trajsimi_traj_dataset
-
-
-def inrange(lon, lat):
-    if lon <= Config.min_lon or lon >= Config.max_lon \
-            or lat <= Config.min_lat or lat >= Config.max_lat:
-        return False
-    return True
-
-
-def clean_and_output_data():
-    _time = time.time()
-    # https://archive.ics.uci.edu/ml/machine-learning-databases/00339/
-    # download train.csv.zip and unzip it. rename train.csv to porto.csv
-    dfraw = pd.read_csv(Config.root_dir + '/data/porto.csv')
-    dfraw = dfraw.rename(columns = {"POLYLINE": "wgs_seq"})
-
-    dfraw = dfraw[dfraw.MISSING_DATA == False]
-
-    # length requirement
-    dfraw.wgs_seq = dfraw.wgs_seq.apply(literal_eval)
-    dfraw['trajlen'] = dfraw.wgs_seq.apply(lambda traj: len(traj))
-    dfraw = dfraw[(dfraw.trajlen >= Config.min_traj_len) & (dfraw.trajlen <= Config.max_traj_len)]
-    logging.info('Preprocessed-rm length. #traj={}'.format(dfraw.shape[0]))
-    
-    # range requirement
-    dfraw['inrange'] = dfraw.wgs_seq.map(lambda traj: sum([inrange(p[0], p[1]) for p in traj]) == len(traj) ) # True: valid
-    dfraw = dfraw[dfraw.inrange == True]
-    logging.info('Preprocessed-rm range. #traj={}'.format(dfraw.shape[0]))
-
-    # convert to Mercator
-    dfraw['merc_seq'] = dfraw.wgs_seq.apply(lambda traj: [list(lonlat2meters(p[0], p[1])) for p in traj])
-
-    logging.info('Preprocessed-output. #traj={}'.format(dfraw.shape[0]))
-    dfraw = dfraw[['trajlen', 'wgs_seq', 'merc_seq']].reset_index(drop = True)
-
-    dfraw.to_pickle(Config.dataset_file)
-    logging.info('Preprocess end. @={:.0f}'.format(time.time() - _time))
-    return
 
 
 def visited_cells(cs, merc_seqs):
@@ -71,7 +31,7 @@ def visited_cells(cs, merc_seqs):
 def init_cellspace(merc_seqs = None):
     # merc_seqs: if given, Node2Vec walks start only from the cells these trajectories visit
     # 1. create cellspase
-    # 2. initialize cell embeddings (create graph, train, and dump to file)
+    # 2. initialize cell embeddings (create graph, train, and save to trajcl.file)
 
     x_min, y_min = lonlat2meters(Config.min_lon, Config.min_lat)
     x_max, y_max = lonlat2meters(Config.max_lon, Config.max_lat)
@@ -82,8 +42,7 @@ def init_cellspace(merc_seqs = None):
 
     cell_size = int(Config.cell_size)
     cs = CellSpace(cell_size, cell_size, x_min, y_min, x_max, y_max)
-    with open(Config.dataset_cell_file, 'wb') as fh:
-        pickle.dump(cs, fh, protocol = pickle.HIGHEST_PROTOCOL)
+    db.save_pickle(Config.dataset_cell_file, cs)
 
     _, edge_index = cs.all_neighbour_cell_pairs_permutated_optmized()
     edge_index = torch.tensor(edge_index, dtype = torch.long, device = Config.device).T
@@ -95,12 +54,11 @@ def init_cellspace(merc_seqs = None):
 
 
 def generate_newsimi_test_dataset():
-    trajs = pd.read_pickle(Config.dataset_file) # using test part only
-    l = trajs.shape[0]
+    # robustness test sets for train.py's test(), saved in trajcl.test_trajectory
+    l, _ = db.dataset_info(Config.dataset_prefix)
     n_query = 1000
     n_db = 100000
-    test_idx = (int(l*0.8), int(l*0.8)+n_db)
-    test_trajs = trajs[test_idx[0]: test_idx[1]]
+    test_trajs = db.trajectories(Config.dataset_prefix, int(l*0.8), int(l*0.8)+n_db) # using test part only
     logging.info("Test trajs loaded.")
 
     # for varying db size
@@ -114,10 +72,8 @@ def generate_newsimi_test_dataset():
             db_lst.append(np.array(v)[1::2].tolist())
             i += 1
 
-        output_file_name = Config.dataset_file + '_newsimi_raw.pkl'
-        with open(output_file_name, 'wb') as fh:
-            pickle.dump( (query_lst, db_lst) , fh, protocol = pickle.HIGHEST_PROTOCOL)
-            logging.info("_raw_dataset done.")
+        db.save_test_set(Config.dataset_prefix, 'raw', 0.0, query_lst, db_lst)
+        logging.info("_raw_dataset done.")
         return
 
     # for varying downsampling rate
@@ -138,10 +94,8 @@ def generate_newsimi_test_dataset():
             db_lst.append(  _db[_idx].tolist()  )
             i += 1
 
-        output_file_name = Config.dataset_file + '_newsimi_downsampling_' + str(rate) + '.pkl'
-        with open(output_file_name, 'wb') as fh:
-            pickle.dump( (query_lst, db_lst) , fh, protocol = pickle.HIGHEST_PROTOCOL)
-            logging.info("_downsample_dataset done. rate={}".format(rate))
+        db.save_test_set(Config.dataset_prefix, 'downsampling', rate, query_lst, db_lst)
+        logging.info("_downsample_dataset done. rate={}".format(rate))
         return
 
     # for varying distort rate
@@ -164,10 +118,8 @@ def generate_newsimi_test_dataset():
             db_lst.append(  _db.tolist()  )
             i += 1
 
-        output_file_name = Config.dataset_file + '_newsimi_distort_' + str(rate) + '.pkl'
-        with open(output_file_name, 'wb') as fh:
-            pickle.dump( (query_lst, db_lst) , fh, protocol = pickle.HIGHEST_PROTOCOL)
-            logging.info("_distort_dataset done. rate={}".format(rate))
+        db.save_test_set(Config.dataset_prefix, 'distort', rate, query_lst, db_lst)
+        logging.info("_distort_dataset done. rate={}".format(rate))
         return
     
 
@@ -182,60 +134,7 @@ def generate_newsimi_test_dataset():
     return
 
 
-# ===calculate trajsimi distance matrix for trajsimi learning===
-def traj_simi_computation(fn_name = 'hausdorff'):
-    # 1. read trajs from file, and split to 3 datasets, and data normalization
-    # 2. calculate simi in 3 datasets separately.
-    # 3. dump 3 datasets into files
-
-    logging.info("traj_simi_computation starts. fn={}".format(fn_name))
-    _time = time.time()
-    
-    # 1.
-    trains, evals, tests = read_trajsimi_traj_dataset(Config.dataset_file)
-    trains, evals, tests = _normalization([trains, evals, tests])
-
-    logging.info("traj dataset sizes. traj: trains/evals/tests={}/{}/{}" \
-                .format(trains.shape[0], evals.shape[0], tests.shape[0]))
-
-    # 2.
-    fn = _get_simi_fn(fn_name)
-    tests_simi = _simi_matrix(fn, tests)
-    evals_simi = _simi_matrix(fn, evals)
-    trains_simi = _simi_matrix(fn, trains) # [ [simi, simi, ... ], ... ]
-
-    max_distance = max( max(map(max, trains_simi)), max(map(max, evals_simi)), max(map(max, tests_simi)) )
-
-    _output_file = '{}_traj_simi_dict_{}.pkl'.format(Config.dataset_file, fn_name)
-    with open(_output_file, 'wb') as fh:
-        tup = trains_simi, evals_simi, tests_simi, max_distance
-        pickle.dump(tup, fh, protocol = pickle.HIGHEST_PROTOCOL)
-    
-    logging.info("traj_simi_computation ends. @={:.3f}".format(time.time() - _time))
-    return tup
-
-
-def _normalization(lst_df):
-    # lst_df: [df, df, df]
-    xs = []
-    ys = []
-    for df in lst_df:
-        for _, v in df.merc_seq.items():
-            arr = np.array(v)
-            xs.append(arr[:,0])
-            ys.append(arr[:,1])
-
-    xs = np.concatenate(xs)
-    ys = np.concatenate(ys)
-    mean = np.array([xs.mean(), ys.mean()])
-    std = np.array([xs.std(), ys.std()])
-
-    for i in range(len(lst_df)):
-        lst_df[i].merc_seq = lst_df[i].merc_seq.apply(lambda lst: ( (np.array(lst)-mean)/std ).tolist())
-
-    return lst_df
-
-
+# ===ground-truth helpers (EDwP etc.), used by smoke_test.py; real ground truth is in data.ground_truth===
 def _get_simi_fn(fn_name):
     if fn_name == 'edwp':
         return edwp
@@ -295,19 +194,3 @@ def _simi_comp_operator(fn, df_trajs, sub_idx):
                     .format(sub_idx[0], sub_idx[-1], os.getpid()))
     return simi
 
-
-
-# nohup python ./preprocessing_porto.py &> ../result &
-if __name__ == '__main__':
-    logging.basicConfig(level = logging.DEBUG,
-                        format = "[%(filename)s:%(lineno)s %(funcName)s()] -> %(message)s",
-                        handlers = [logging.FileHandler(Config.root_dir+'/exp/log/'+tool_funcs.log_file_name(), mode = 'w'), 
-                                    logging.StreamHandler()]
-                        )
-    Config.dataset = 'porto'
-    Config.post_value_updates()
-
-    # clean_and_output_data()
-    # init_cellspace()
-    # generate_newsimi_test_dataset()
-    traj_simi_computation('edwp') # edr edwp discret_frechet hausdorff

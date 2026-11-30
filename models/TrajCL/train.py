@@ -4,7 +4,7 @@ import argparse
 
 from model.trajcl import TrajCLTrainer
 from config import Config
-from utils import tool_funcs
+from utils import db, tool_funcs
 
 
 def parse_args():
@@ -20,12 +20,12 @@ def parse_args():
     return dict(filter(lambda kv: kv[1] is not None, vars(args).items()))
 
 
-# nohup python train.py --dataset porto &> result &
+# nohup python train.py --dataset beijing &> result &
 if __name__ == '__main__':
     Config.update(parse_args())
     logging.basicConfig(level = logging.DEBUG if Config.debug else logging.INFO,
             format = "[%(filename)s:%(lineno)s %(funcName)s()] -> %(message)s",
-            handlers = [logging.FileHandler(Config.root_dir+'/exp/log/'+tool_funcs.log_file_name(), mode = 'w'), 
+            handlers = [db.LogHandler(tool_funcs.log_file_name()), # saved in trajcl.training_log
                         logging.StreamHandler()]
             )
 

@@ -1,10 +1,10 @@
 -- TSMini model outputs. Shared dataset inputs and ground truth live in db/init/02_data.sql.
--- Filled by TSMini/import_to_db.py (docker compose run --rm --build tsmini-import).
--- Also run by that script, so it must stay re-runnable (IF NOT EXISTS / OR REPLACE).
+-- Written and read directly by TSMini (TSMini/utils/db.py: train_trajsimi.py, search.py).
+-- Also run by TSMini/import_to_db.py, so it must stay re-runnable (IF NOT EXISTS / OR REPLACE).
 
 CREATE SCHEMA IF NOT EXISTS tsmini;
 
--- Output: 128-dimensional embedding of every trajectory (exp/embeddings_<dataset>.npz).
+-- Output: 128-dimensional embedding of every trajectory (search.py embed).
 -- The L1 distance between two embeddings approximates the measure the model was trained on.
 CREATE TABLE IF NOT EXISTS tsmini.embedding (
     dataset   TEXT NOT NULL,
@@ -15,13 +15,13 @@ CREATE TABLE IF NOT EXISTS tsmini.embedding (
     FOREIGN KEY (dataset, idx) REFERENCES data.trajectory ON DELETE CASCADE
 );
 
--- Output: training logs (exp/log/*.log)
+-- Output: training logs (train_trajsimi.py)
 CREATE TABLE IF NOT EXISTS tsmini.training_log (
     file_name TEXT PRIMARY KEY,
     content   TEXT NOT NULL
 );
 
--- Output: other files, e.g. the trained model (exp/snapshots/*.pt) and plots. path is relative to TSMini/.
+-- Output: the trained model, key 'exp/snapshots/<dataset>_trajsimi_TSMini_<measure>_best.pt' (train_trajsimi.py).
 -- Save one back to disk from a PostgreSQL client, or: psql -c "\copy (SELECT encode(content, 'base64') ...)"
 CREATE TABLE IF NOT EXISTS tsmini.file (
     path    TEXT PRIMARY KEY,
@@ -29,8 +29,8 @@ CREATE TABLE IF NOT EXISTS tsmini.file (
     content BYTEA NOT NULL
 );
 
--- Top-k most similar trajectories to trajectory p_idx by embedding L1 distance (what search_rome.py query does).
--- Example: SELECT * FROM tsmini.similar('rome_20200', 5);
+-- Top-k most similar trajectories to trajectory p_idx by embedding L1 distance (what search.py query does).
+-- Example: SELECT * FROM tsmini.similar('beijing_20200', 5);
 CREATE OR REPLACE FUNCTION tsmini.similar(p_dataset TEXT, p_idx INT, k INT DEFAULT 10, p_model TEXT DEFAULT NULL)
 RETURNS TABLE (rank BIGINT, idx INT, l1_distance REAL, geom_wgs84 geometry)
 LANGUAGE sql STABLE AS $$

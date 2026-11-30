@@ -2,7 +2,7 @@
 # Make it required for merging into main under Settings → Branches → Branch protection.
 # Kode køres når der pushes til main og pulles fra main
 # C# build and tests bygger hele løsningen (TrajectoryRetrieval.slnx) med .NET 10 og kører xUnit-testene
-# TrajCL smoke test checks the model pipeline with synthetic data.
+# TrajCL smoke test checks the model pipeline with synthetic data in a PostGIS database.
 # Docker builds the API image after the checks pass.
 
 name: CI
@@ -43,14 +43,40 @@ jobs:
       - name: Test
         run: dotnet test tests/dotnet/TrajectoryRetrieval.Tests/TrajectoryRetrieval.Tests.csproj --no-build -c Release --logger "console;verbosity=normal"
 
+  # TrajCL reads and writes only the project database, so the smoke test runs against the same
+  # PostGIS image and schemas as docker-compose.yml (empty; the test adds and removes its own data).
   trajcl:
     name: TrajCL smoke test
     runs-on: ubuntu-latest
+    services:
+      db:
+        image: imresamu/postgis:17-3.5
+        env:
+          POSTGRES_USER: str
+          POSTGRES_PASSWORD: str
+          POSTGRES_DB: trajectories
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U str -d trajectories"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: str
+      PGPASSWORD: str
+      PGDATABASE: trajectories
     defaults:
       run:
         working-directory: models/TrajCL
     steps:
       - uses: actions/checkout@v4
+
+      - name: Create database schemas
+        working-directory: database/db/init
+        run: for f in *.sql; do psql -v ON_ERROR_STOP=1 -q -f "$f"; done
 
       - uses: actions/setup-python@v5
         with:

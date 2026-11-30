@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 """
-Put TSMini's inputs and outputs into the project database (shared inputs in data, outputs in tsmini),
-so they can be looked at with any PostgreSQL client and shared without passing files around.
+Load a dataset made by prepare_data.py into the project database (the shared data schema), so
+TSMini and TrajCL can train on it. Only needed when building a new dataset; normally the team
+restores the database dump instead (database/scripts/database_dump.py), which already holds the
+data, ground truth, trained models, embeddings and logs.
 
-    inputs   data/<prefix>.h5                             -> data.dataset, data.trajectory
-             data/<prefix>_traj_simi_dict_<measure>.pkl   -> data.ground_truth_set, data.ground_truth
-    outputs  exp/embeddings_<prefix>.npz                  -> tsmini.embedding
-             exp/log/*.log                                -> tsmini.training_log
-             exp/snapshots/*.pt, *.png                    -> tsmini.file
+    data/<prefix>.h5                             -> data.dataset, data.trajectory
+    data/<prefix>_traj_simi_dict_<measure>.pkl   -> data.ground_truth_set, data.ground_truth
 
-Normally run through Docker from the repository root (no local Python setup needed):
+Run through Docker from the repository root (no local Python setup needed):
 
     docker compose run --rm --build tsmini-import              # import what is not there yet
-    docker compose run --rm --build tsmini-import --replace    # delete and re-import everything
+    docker compose run --rm --build tsmini-import --replace    # delete the dataset and import it again
 
-Missing files are skipped with a message. Connection settings come from the PG* environment variables.
+Connection settings come from the PG* environment variables.
 """
 import argparse
 import glob
 import os
 import pickle
+import sys
 
 import h5py
 import numpy as np
@@ -64,7 +64,7 @@ def import_dataset(cur, prefix, h5_path):
         merc_range = [float(v) for v in f.attrs["merc_range"]]
         trajs = [f[f"/trajs_merc/{i}"][:] for i in range(n)]
     cur.execute("INSERT INTO data.dataset (name, n, merc_range, source) VALUES (%s, %s, %s, %s)",
-                (prefix, n, merc_range, "shared Beijing dataset zip"))
+                (prefix, n, merc_range, "prepare_data.py"))
     with cur.copy("COPY data.trajectory (dataset, idx, split, n_points, geom) FROM STDIN") as copy:
         for i, t in enumerate(trajs):
             copy.write_row((prefix, i, split_of(i, n), len(t), linestring(t.tolist(), 3857)))
@@ -89,67 +89,30 @@ def import_ground_truth(cur, prefix, measure, pkl_path, n):
             print(f"  ground_truth {measure} {split}: {len(full)}x{len(full)}")
 
 
-# ----------------------------------------------------------------------------- outputs
-def import_embeddings(cur, prefix, npz_path, model):
-    emb = np.load(npz_path)["emb"]
-    with cur.copy("COPY tsmini.embedding (dataset, model, idx, embedding) FROM STDIN WITH (FORMAT binary)") as copy:
-        copy.set_types(["text", "text", "int4", "float4[]"])
-        for i, e in enumerate(emb):
-            copy.write_row((prefix, model, i, e.tolist()))
-    print(f"  embedding: {emb.shape[0]} x {emb.shape[1]} (model {model})")
-
-
-def import_logs(cur, root, prefix):
-    for path in sorted(glob.glob(os.path.join(root, "exp/log/*.log"))):
-        with open(path, encoding="utf-8", errors="replace") as f:
-            content = f.read()
-        if prefix not in content and prefix not in os.path.basename(path):
-            continue
-        cur.execute("INSERT INTO tsmini.training_log (file_name, content) VALUES (%s, %s) "
-                        "ON CONFLICT (file_name) DO UPDATE SET content = EXCLUDED.content",
-                    (os.path.basename(path), content))
-        print(f"  training_log: {os.path.basename(path)}")
-
-
-def import_files(cur, root, prefix):
-    paths = sorted(glob.glob(os.path.join(root, "exp/snapshots", f"{prefix}_*.pt")))
-    for path in paths:
-        rel = os.path.relpath(path, root).replace(os.sep, "/")
-        with open(path, "rb") as f:
-            data = f.read()
-        cur.execute("INSERT INTO tsmini.file (path, size, content) VALUES (%s, %s, %s) "
-                    "ON CONFLICT (path) DO UPDATE SET size = EXCLUDED.size, content = EXCLUDED.content",
-                    (rel, len(data), data))
-        print(f"  file: {rel} ({len(data) / 1e6:.1f} MB)")
-
-
 # ----------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default=os.environ.get("BEIJING_DATA_ROOT", os.path.dirname(os.path.abspath(__file__))), help="TSMini folder")
+    ap.add_argument("--root", default=os.path.dirname(os.path.abspath(__file__)), help="TSMini folder")
     ap.add_argument("--prefix", default="beijing_20200")
-    ap.add_argument("--replace", action="store_true", help="delete existing TSMini data first")
+    ap.add_argument("--replace", action="store_true", help="delete the dataset (and everything that uses it) first")
     args = ap.parse_args()
 
     root, prefix = args.root, args.prefix
     h5 = os.path.join(root, "data", prefix + ".h5")
-    npz = os.path.join(root, "exp", f"embeddings_{prefix}.npz")
-    ckpts = sorted(glob.glob(os.path.join(root, "exp/snapshots", prefix + "_*.pt")))
 
     with connect() as conn, conn.cursor() as cur:
         for schema_file in ("02_data.sql", "03_tsmini.sql"):
             with open(os.path.join(SQL_DIR, schema_file)) as f:
                 cur.execute(f.read())
         if args.replace:
-            cur.execute("TRUNCATE data.dataset, data.trajectory, data.ground_truth_set, "
-                        "data.ground_truth, tsmini.embedding, tsmini.training_log, tsmini.file CASCADE")
-            print("deleted existing TSMini data")
+            cur.execute("DELETE FROM data.ground_truth WHERE dataset = %s", (prefix,))
+            cur.execute("DELETE FROM data.dataset WHERE name = %s", (prefix,))
+            print(f"deleted dataset {prefix}")
 
-        print("inputs:")
         if exists(cur, "SELECT 1 FROM data.dataset WHERE name = %s", prefix):
-            print(f"  dataset {prefix} already imported")
+            print(f"dataset {prefix} already imported")
         elif not os.path.isfile(h5):
-            sys.exit(f"  {h5} not found, nothing else can be imported without it")
+            sys.exit(f"{h5} not found; make it with prepare_data.py")
         else:
             import_dataset(cur, prefix, h5)
         cur.execute("SELECT n FROM data.dataset WHERE name = %s", (prefix,))
@@ -158,20 +121,9 @@ def main():
         for pkl in sorted(glob.glob(os.path.join(root, "data", f"{prefix}_traj_simi_dict_*.pkl"))):
             measure = os.path.basename(pkl)[len(prefix + "_traj_simi_dict_"):-len(".pkl")]
             if exists(cur, "SELECT 1 FROM data.ground_truth_set WHERE dataset = %s AND measure = %s", prefix, measure):
-                print(f"  ground truth {measure} already imported")
+                print(f"ground truth {measure} already imported")
             else:
                 import_ground_truth(cur, prefix, measure, pkl, n)
-
-        print("outputs:")
-        model = os.path.basename(ckpts[-1]) if ckpts else "unknown"
-        if not os.path.isfile(npz):
-            print(f"  {npz} not found, skipping embeddings")
-        elif exists(cur, "SELECT 1 FROM tsmini.embedding WHERE dataset = %s AND model = %s", prefix, model):
-            print("  embeddings already imported")
-        else:
-            import_embeddings(cur, prefix, npz, model)
-        import_logs(cur, root, prefix)
-        import_files(cur, root, prefix)
         print("committing...")
     print("done")
 

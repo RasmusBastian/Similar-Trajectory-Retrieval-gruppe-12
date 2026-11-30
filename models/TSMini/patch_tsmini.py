@@ -2,8 +2,8 @@
 """
 Two small edits to a fresh TSMini checkout (run from inside the TSMini folder):
 
- 1. config.py: register the 'rome' dataset (prefix 'rome_20200'), so
-    `--dataset rome` finds data/rome_20200.h5.
+ 1. config.py: replace upstream's datasets with 'beijing' (prefix 'beijing_20200'),
+    so `--dataset beijing` reads beijing_20200 from the database.
  2. utils/tool_funcs.py: make the NVIDIA GPU monitoring optional. The original
     calls nvmlInit() at import time, which crashes on a machine with no NVIDIA
     driver (e.g. WSL without a GPU).
@@ -25,10 +25,13 @@ def edit(path, old, new, marker):
 
 edit(
     "config.py",
-    "        elif 'xian' == cls.dataset:\n            cls.dataset_prefix = 'xian_20200'\n",
+    # upstream's two dataset branches, replaced by the one dataset used in this project
+    "        if 'porto' == cls.dataset:\n            cls.dataset_prefix = 'porto_20200'\n"
     "        elif 'xian' == cls.dataset:\n            cls.dataset_prefix = 'xian_20200'\n"
-    "        elif 'rome' == cls.dataset:\n            cls.dataset_prefix = 'rome_20200'\n",
-    "'rome' == cls.dataset",
+    "        else:\n            pass\n",
+    "        if 'beijing' == cls.dataset:\n            cls.dataset_prefix = 'beijing_20200'\n"
+    "        else:\n            raise ValueError(f\"unknown dataset {cls.dataset!r}; only 'beijing' is supported\")\n",
+    "'beijing' == cls.dataset",
 )
 
 edit(

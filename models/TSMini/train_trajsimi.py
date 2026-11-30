@@ -4,7 +4,7 @@ import argparse
 import torch
 
 from config import Config
-from utils import tool_funcs
+from utils import db, tool_funcs
 from task.trajsimi import TrajSimi
 
 def parse_args():
@@ -36,14 +36,14 @@ def main():
     return
 
 
-# nohup python train_trajsimi.py --dataset porto --trajsimi_measure_fn_name frechet &> result &
+# nohup python train_trajsimi.py --dataset beijing --trajsimi_measure_fn_name frechet &> result &
 if __name__ == '__main__':
     torch.multiprocessing.set_start_method('spawn')
     Config.update(parse_args())
 
     logging.basicConfig(level = logging.DEBUG if Config.debug else logging.INFO,
                         format = "[%(filename)s:%(lineno)s %(funcName)s()] -> %(message)s",
-                        handlers = [logging.FileHandler(Config.root_dir+'/exp/log/'+tool_funcs.log_file_name(), mode = 'w'), 
+                        handlers = [db.LogHandler(tool_funcs.log_file_name()), # saved in tsmini.training_log
                                     logging.StreamHandler()]
                         )
 

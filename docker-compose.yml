@@ -40,10 +40,9 @@ services:
       db:
         condition: service_healthy
 
-  # One-off job: imports shared inputs (TSMini/data) into data and model outputs (TSMini/exp) into tsmini.
-  # Not started by `up`, run with:
+  # One-off job: loads a new dataset made by models/TSMini/prepare_data.py (TSMini/data/*.h5, *.pkl) into
+  # the data schema. Not needed when the team's database dump is restored. Not started by `up`, run with:
   #   docker compose run --rm --build tsmini-import              (add --replace to re-import)
-  # ZIP import mounts a temporary extracted bundle here; no dataset copy is kept in the repository.
   tsmini-import:
     build:
       context: ./models/TSMini
@@ -59,41 +58,9 @@ services:
       PGUSER: str
       PGPASSWORD: str
       PGDATABASE: trajectories
-      BEIJING_DATA_ROOT: /beijing/models/TSMini
     volumes:
       - ./models/TSMini:/app/TSMini:ro
       - ./database/db/init:/app/sql:ro
-      - ${BEIJING_DATA_DIR:-.}:/beijing:ro
-    depends_on:
-      db:
-        condition: service_healthy
-
-  # One-off job: saves TrajCL's trained models, node2vec cell embeddings, logs and embeddings in the trajcl schema,
-  # or writes them back to disk with --restore. Not started by `up`, run with:
-  #   docker compose run --rm --build trajcl-import --prefix beijing_20200            (or rome_20200)
-  #   docker compose run --rm --build trajcl-import --prefix beijing_20200 --restore  (add --force to overwrite)
-  trajcl-import:
-    build:
-      context: ./models/TrajCL
-      dockerfile_inline: |
-        FROM python:3.12-slim
-        RUN pip install --no-cache-dir numpy==1.26.4 h5py==3.11.0 "psycopg[binary]"
-        WORKDIR /app/TrajCL
-        ENTRYPOINT ["python", "import_to_db.py"]
-    profiles: [trajcl]
-    environment:
-      PGHOST: db
-      PGPORT: "5432"
-      PGUSER: str
-      PGPASSWORD: str
-      PGDATABASE: trajectories
-      TSMINI_ROOT: /app/TSMini
-      BEIJING_DATA_ROOT: /beijing/models/TrajCL
-    volumes:
-      - ./models/TrajCL:/app/TrajCL
-      - ./models/TSMini:/app/TSMini:ro
-      - ./database/db/init:/app/sql:ro
-      - ${BEIJING_DATA_DIR:-.}:/beijing:ro
     depends_on:
       db:
         condition: service_healthy

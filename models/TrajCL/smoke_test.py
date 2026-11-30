@@ -1,31 +1,34 @@
 #!/usr/bin/env python3
 """
-Checks that TrajCL runs on the installed dependencies, using synthetic data in a
-temp folder. It says nothing about model quality. Run from this folder:
+Checks that TrajCL runs on the installed dependencies and the project database, using
+synthetic trajectories stored under their own dataset name (smoke_test), which is deleted
+again afterwards. It says nothing about model quality. Needs the database running
+(docker compose up -d db, or the PostGIS service in CI). Run from this folder:
 
-    .venv/bin/python smoke_test.py
+    python smoke_test.py
 
-Covers Node2Vec cell embeddings, pre-training and its test, checkpoint reload,
-padding handling, EDwP ground truth, and fine-tuning. Only the file readers in
-TrajSimi.load_trajsimi_dataset are bypassed, as they require 10,000 trajectories.
+Covers the database reads and writes, Node2Vec cell embeddings, pre-training and its test,
+checkpoint reload, padding handling, EDwP ground truth, fine-tuning and embed.py.
+Only TrajSimi.load_trajsimi_dataset is bypassed, as it needs 10,000 trajectories and
+ground truth in data.ground_truth.
 """
 import logging
-import os
-import pickle
 import random
-import shutil
-import tempfile
 
 import numpy as np
 import pandas as pd
 import torch
 
 from config import Config
+from embed import embed_dataset
 from model.trajcl import TrajCL, TrajCLTrainer, collate_for_test
 from task.trajsimi import TrajSimi
+from utils import db
 from utils.edwp import edwp
-from utils.preprocessing_porto import _get_simi_fn, _simi_matrix, init_cellspace
+from utils.preprocessing import _get_simi_fn, _simi_matrix, init_cellspace
 from utils.tool_funcs import lonlat2meters
+
+PREFIX = 'smoke_test'
 
 
 def synthetic_traj(rng, x_min, y_min, x_max, y_max):
@@ -50,15 +53,34 @@ def check_finite(model, label):
             assert torch.isfinite(value).all(), '{}: {} has non-finite values'.format(label, name)
 
 
-def main(tmp):
-    os.makedirs(tmp + '/data')
-    Config.root_dir = tmp
-    Config.checkpoint_dir = tmp
+def cleanup():
+    """Delete everything stored under PREFIX (trajectories, test sets and embeddings cascade from data.dataset)."""
+    with db.connect() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM trajcl.file WHERE path LIKE %s OR path LIKE %s",
+                    ('data/' + PREFIX + r'\_%', 'exp/snapshots/' + PREFIX + r'\_%'))
+        cur.execute("DELETE FROM data.dataset WHERE name = %s", (PREFIX,))
+
+
+def store_dataset(trajs):
+    xs = [p[0] for t in trajs for p in t]
+    ys = [p[1] for t in trajs for p in t]
+    with db.connect() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO data.dataset (name, n, merc_range, source) VALUES (%s, %s, %s, 'synthetic')",
+                    (PREFIX, len(trajs), [min(xs), max(xs), min(ys), max(ys)]))
+        for idx, t in enumerate(trajs):
+            wkt = 'LINESTRING({})'.format(','.join('{!r} {!r}'.format(x, y) for x, y in t))
+            cur.execute("INSERT INTO data.trajectory (dataset, idx, split, n_points, geom) "
+                        "VALUES (%s, %s, 'unused', %s, ST_GeomFromText(%s, 3857))", (PREFIX, idx, len(t), wkt))
+
+
+def main():
     # Node2Vec's 20 epochs are hard-coded, so large cells keep the graph small and the test short
-    Config.update({'dataset': 'porto', 'seed': 2000, 'cell_size': 400.0})
-    # a 2 km area, which replaces the full Porto area set by Config.update
-    Config.min_lon, Config.max_lon = -8.62, -8.60
-    Config.min_lat, Config.max_lat = 41.14, 41.16
+    Config.update({'dataset': 'beijing', 'seed': 2000, 'cell_size': 400.0})
+    # its own dataset name and a 2 km area, which replace Beijing's set by Config.update
+    Config.dataset_prefix = PREFIX
+    Config.set_file_keys()
+    Config.min_lon, Config.max_lon = 116.39, 116.41
+    Config.min_lat, Config.max_lat = 39.90, 39.92
     Config.trajcl_batch_size = 16
     Config.trajcl_training_epochs = 2
     Config.trajsimi_batch_size = 16
@@ -69,24 +91,22 @@ def main(tmp):
     box = (*lonlat2meters(Config.min_lon, Config.min_lat), *lonlat2meters(Config.max_lon, Config.max_lat))
     rng = random.Random(2000)
     trajs = [synthetic_traj(rng, *box) for _ in range(250)]
+    store_dataset(trajs)
+    assert db.trajectories(PREFIX).merc_seq.tolist() == trajs, 'trajectories changed in the database'
+    logging.info('OK dataset stored and read back: %d trajectories', len(trajs))
 
     init_cellspace(trajs)
-    with open(Config.dataset_cell_file, 'rb') as fh:
-        cs = pickle.load(fh)
-    with open(Config.dataset_embs_file, 'rb') as fh:
-        embs = pickle.load(fh)
+    cs = db.load_pickle(Config.dataset_cell_file)
+    embs = db.load_cell_embs(Config.dataset_embs_file)
     assert embs.shape == (cs.x_size * cs.y_size, Config.cell_embedding_dim), embs.shape
     assert not embs.requires_grad and torch.isfinite(embs).all()
     logging.info('OK node2vec: %s cell embeddings', tuple(embs.shape))
 
-    pd.DataFrame({'merc_seq': trajs}).to_pickle(Config.dataset_file)
-
-    # the file names and layout TrajCLTrainer.test() reads
+    # the test sets TrajCLTrainer.test() reads
     queries, database = trajs[:8], trajs[8:40]
-    names = ['raw'] + [vt + '_' + str(r) for vt in ('downsampling', 'distort') for r in (0.1, 0.2, 0.3, 0.4, 0.5)]
-    for name in names:
-        with open('{}_newsimi_{}.pkl'.format(Config.dataset_file, name), 'wb') as fh:
-            pickle.dump((queries, database), fh)
+    for variant, rate in db.TEST_VARIANTS:
+        db.save_test_set(PREFIX, variant, rate, queries, database)
+    assert db.test_sets_complete(PREFIX)
 
     trainer = TrajCLTrainer(Config.trajcl_aug1, Config.trajcl_aug2)
     before = {k: v.clone() for k, v in trainer.model.clmodel.encoder_q.state_dict().items()}
@@ -137,13 +157,18 @@ def main(tmp):
     check_finite(encoder, 'fine-tuning')
     logging.info('OK fine-tuning: %s', {k: round(metrics[k], 3) for k in ('hr5', 'hr20', 'hr20in5')})
 
+    emb = embed_dataset()
+    assert emb.shape == (len(trajs), Config.seq_embedding_dim) and np.isfinite(emb).all(), emb.shape
+    assert db.embeddings_complete(PREFIX, '{}_trajsimi_TrajCL_edwp_best.pt'.format(PREFIX))
+    logging.info('OK embed: %s embeddings in trajcl.embedding', emb.shape)
+
     logging.info('SMOKE TEST PASSED')
 
 
 if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s', datefmt='%H:%M:%S')
-    tmp = tempfile.mkdtemp(prefix='trajcl_smoke_')
+    cleanup()  # leftovers from an interrupted run
     try:
-        main(tmp)
+        main()
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        cleanup()

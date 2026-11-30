@@ -8,8 +8,7 @@ torch_geometric==2.6.1
 torch_cluster==1.6.3+pt21cpu  # random walks for Node2Vec
 
 numpy==1.26.2
-psycopg[binary]
-h5py==3.11.0  # reads ../TSMini/data/rome_20200.h5
+psycopg[binary]  # all inputs and outputs are in the project database (utils/db.py)
 pandas==2.2.3
 scikit_learn==1.5.2
 psutil==5.9.6
@@ -17,4 +16,4 @@ pynvml==11.5.0
 setuptools<81
 
 # Not installed: traj_dist. Only needed to compute ground-truth distances other
-# than EDwP in utils/preprocessing_porto.py, which reports an error if it's missing.
+# than EDwP in utils/preprocessing.py, which reports an error if it's missing.

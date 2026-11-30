@@ -3,12 +3,12 @@ sys.path.append('..')
 import time
 import logging
 import copy
-import pickle
 import torch
 from torch.utils.data import DataLoader
 from torch_geometric.nn import Node2Vec
 
 from config import Config
+from utils import db
 
 # pyg.node2vec's example: https://github.com/pyg-team/pytorch_geometric/blob/master/examples/node2vec.py
 
@@ -43,15 +43,14 @@ def train_node2vec(edge_index, start_cells = None):
 
     @torch.no_grad()
     def save_checkpoint():
-        torch.save({'model_state_dict': model.state_dict()}, checkpoint_file)
+        db.save_torch(checkpoint_file, {'model_state_dict': model.state_dict()})
         return
     
 
     @torch.no_grad()
     def save_embeddings():
-        embs = model().detach().cpu()  # saved on the CPU so the file also loads on machines without a GPU
-        with open(embs_file, 'wb') as fh:
-            pickle.dump(embs, fh, protocol = pickle.HIGHEST_PROTOCOL)
+        embs = model().detach().cpu()  # saved on the CPU so it also loads on machines without a GPU
+        db.save_pickle(embs_file, embs)
         logging.info('[save embedding] done.')
         return
 
@@ -74,13 +73,13 @@ def train_node2vec(edge_index, start_cells = None):
             epoch_train_loss_best = loss
             epoch_worse_count = 0
             best_state = copy.deepcopy(model.state_dict())
-            save_checkpoint()
         else:
             epoch_worse_count += 1
             if epoch_worse_count >= epoch_patience:
                 break
 
     model.load_state_dict(best_state)
+    save_checkpoint()   # the best epoch's model (~170 MB), stored once instead of after every better epoch
     save_embeddings()
     logging.info("[node2vec] @={:.0f}, best_ep={}".format(time.time() - time_training, epoch_best))
     return

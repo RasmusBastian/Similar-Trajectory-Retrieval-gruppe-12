@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
 Export map-matched Beijing trajectories from the shared aSTEP database (astep-aau/data)
-into a CSV with the same columns as Rome's matching_result.csv, so prepare_rome.py can
-turn it into TSMini's (and from there TrajCL's) input files unchanged.
+into a CSV (columns Node_list / Coor_list), so prepare_data.py can turn it into the
+input files that import_to_db.py loads into the project database.
 
 The database's gps_points mostly have just 2 points (start and end), so trajectories are
 built from road_points instead: the route's edges (osm_edges.fid) are replaced by their
-end nodes (osm_nodes), like Rome's Node_list / Coor_list.
+end nodes (osm_nodes), giving Node_list / Coor_list.
 
 Only trajectories that lie completely inside --bbox (default: central Beijing, roughly
 the 5th ring road) and have --min_len..--max_len points are kept. The bbox must lie
@@ -20,7 +20,7 @@ or with a venv that has psycopg:
     python export_beijing.py --db postgresql://postgres:postgres@localhost:5434/data
 
 Then (inside TSMini, see readme.md):
-    python prepare_rome.py --matching data/beijing_matching_result.csv --prefix beijing_20200
+    python prepare_data.py --matching data/beijing_matching_result.csv --prefix beijing_20200
 """
 import argparse
 import csv
@@ -30,7 +30,7 @@ import time
 
 import psycopg
 
-# central Beijing, about 30 x 31 km (Rome's area in TrajCL/config.py is about 21 x 23 km)
+# central Beijing, about 30 x 31 km
 DEFAULT_BBOX = [116.20, 39.75, 116.55, 40.03]  # min_lon min_lat max_lon max_lat
 
 

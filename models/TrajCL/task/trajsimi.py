@@ -3,7 +3,6 @@ import logging
 import random
 import time
 import copy
-import pickle
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -12,7 +11,8 @@ from torch.nn.utils.rnn import pad_sequence
 
 from config import Config as Config
 from utils import tool_funcs
-from utils.data_loader import load_pickle, read_trajsimi_simi_dataset, read_trajsimi_traj_dataset
+from utils import db
+from utils.data_loader import read_trajsimi_simi_dataset, read_trajsimi_traj_dataset
 from utils.traj import merc2cell2, generate_spatial_features
 
 
@@ -43,8 +43,8 @@ class TrajSimi:
                                             Config.trajsimi_measure_fn_name, \
                                             Config.dumpfile_uniqueid)
         
-        self.cellspace = load_pickle(Config.dataset_cell_file)
-        self.cellembs = tool_funcs.load_cell_embs(Config.dataset_embs_file).to(Config.device) # tensor
+        self.cellspace = db.load_pickle(Config.dataset_cell_file)
+        self.cellembs = db.load_cell_embs(Config.dataset_embs_file).to(Config.device) # tensor
 
 
     def train(self):
@@ -132,7 +132,7 @@ class TrajSimi:
                     "encoder_q": copy.deepcopy(self.encoder.clmodel.encoder_q.state_dict()),
                     "trajsimi": copy.deepcopy(self.trajsimiregression.state_dict()),
                 }
-                torch.save(best_checkpoint, self.checkpoint_filepath)
+                db.save_torch(self.checkpoint_filepath, best_checkpoint)
             else:
                 bad_counter += 1
 
@@ -288,14 +288,11 @@ class TrajSimi:
 
     @staticmethod
     def load_trajsimi_dataset():
-        # read (1) traj dataset for trajsimi, (2) simi matrix dataset for trajsimi
-        trajsimi_traj_dataset_file = Config.dataset_file
-        trajsimi_simi_dataset_file = '{}_traj_simi_dict_{}.pkl'.format( \
-                                    Config.dataset_file, Config.trajsimi_measure_fn_name)
-
-        trains_traj, evals_traj, tests_traj = read_trajsimi_traj_dataset(trajsimi_traj_dataset_file)
+        # read (1) traj dataset for trajsimi, (2) simi matrix dataset for trajsimi, both from the database
+        trains_traj, evals_traj, tests_traj = read_trajsimi_traj_dataset(Config.dataset_prefix)
         trains_traj, evals_traj, tests_traj = trains_traj.merc_seq.values, evals_traj.merc_seq.values, tests_traj.merc_seq.values
-        trains_simi, evals_simi, tests_simi, max_distance = read_trajsimi_simi_dataset(trajsimi_simi_dataset_file)
+        trains_simi, evals_simi, tests_simi, max_distance = \
+                read_trajsimi_simi_dataset(Config.dataset_prefix, Config.trajsimi_measure_fn_name)
         
         # trains_traj : [[[lon, lat_in_merc], [], ..], [], ...]
         # trains_simi : list of list

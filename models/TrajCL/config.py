@@ -21,11 +21,12 @@ class Config:
     # device = torch.device("cpu")
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     root_dir = os.path.abspath(__file__)[:-10] # dont use os.getcwd()
-    checkpoint_dir = root_dir + '/exp/snapshots'
+    # Everything TrajCL reads and writes lives in the project database (utils/db.py). Paths below are
+    # keys in trajcl.file, e.g. 'exp/snapshots/beijing_20200_TrajCL_best.pt', not files on disk.
+    checkpoint_dir = 'exp/snapshots'
 
-    dataset = 'porto'
+    dataset = 'beijing'
     dataset_prefix = ''
-    dataset_file = ''
     dataset_cell_file = ''
     dataset_embs_file = ''
 
@@ -94,19 +95,7 @@ class Config:
 
     @classmethod
     def post_value_updates(cls):
-        if 'porto' == cls.dataset:
-            cls.dataset_prefix = 'porto_20200'
-            cls.min_lon = -8.7005
-            cls.min_lat = 41.1001
-            cls.max_lon = -8.5192
-            cls.max_lat = 41.2086
-        elif 'rome' == cls.dataset:
-            cls.dataset_prefix = 'rome_20200'
-            cls.min_lon = 12.37
-            cls.min_lat = 41.79
-            cls.max_lon = 12.62
-            cls.max_lat = 42.0
-        elif 'beijing' == cls.dataset:
+        if 'beijing' == cls.dataset:
             # same box as DEFAULT_BBOX in ../TSMini/export_beijing.py (central Beijing)
             cls.dataset_prefix = 'beijing_20200'
             cls.min_lon = 116.20
@@ -114,14 +103,20 @@ class Config:
             cls.max_lon = 116.55
             cls.max_lat = 40.03
         else:
-            pass
-        
-        cls.dataset_file = cls.root_dir + '/data/' + cls.dataset_prefix
-        cls.dataset_cell_file = cls.dataset_file + '_cell' + str(int(cls.cell_size)) + '_cellspace.pkl'
-        cls.dataset_embs_file = cls.dataset_file + '_cell' + str(int(cls.cell_size)) + '_embdim' + str(cls.cell_embedding_dim) + '_embs.pkl'
+            raise ValueError(f"unknown dataset {cls.dataset!r}; only 'beijing' is supported")
+
+        cls.set_file_keys()
         set_seed(cls.seed)
 
         cls.moco_proj_dim =  cls.seq_embedding_dim // 2
+
+    @classmethod
+    def set_file_keys(cls):
+        # trajcl.file keys of the cell space and node2vec cell embeddings of dataset_prefix
+        cell = 'data/' + cls.dataset_prefix + '_cell' + str(int(cls.cell_size))
+        cls.dataset_cell_file = cell + '_cellspace.pkl'
+        cls.dataset_embs_file = cell + '_embdim' + str(cls.cell_embedding_dim) + '_embs.pkl'
+
 
     @classmethod
     def to_str(cls): # __str__, self

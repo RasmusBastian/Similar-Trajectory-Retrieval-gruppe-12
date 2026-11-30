@@ -20,9 +20,10 @@ class Config:
     seed = 2000
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     root_dir = os.path.abspath(__file__)[:-10] # dont use os.getcwd()
-    checkpoint_dir = root_dir + '/exp/snapshots'
+    # key prefix in tsmini.file (the project database, see utils/db.py), not a folder on disk
+    checkpoint_dir = 'exp/snapshots'
 
-    dataset = 'porto'
+    dataset = 'beijing'
     dataset_prefix = ''
     dataset_file = ''
 
@@ -32,7 +33,6 @@ class Config:
     cell_size = 100.0
     cellspace_buffer = 500.0 
     
-    traj_duplicate_short_tolerance = 80
     traj_distance_norm_denominator = 1000
 
 
@@ -78,16 +78,10 @@ class Config:
 
     @classmethod
     def post_value_updates(cls):
-        if 'porto' == cls.dataset:
-            cls.dataset_prefix = 'porto_20200'
-        elif 'xian' == cls.dataset:
-            cls.dataset_prefix = 'xian_20200'
-        elif 'rome' == cls.dataset:
-            cls.dataset_prefix = 'rome_20200'
-        elif 'beijing' == cls.dataset:
+        if 'beijing' == cls.dataset:
             cls.dataset_prefix = 'beijing_20200'
         else:
-            pass
+            raise ValueError(f"unknown dataset {cls.dataset!r}; only 'beijing' is supported")
         
         cls.dataset_file = cls.root_dir + '/data/' + cls.dataset_prefix
         set_seed(cls.seed)

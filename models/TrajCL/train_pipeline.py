@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 """
-Run TrajCL's whole training pipeline for one dataset, skipping steps that are already done.
+Run TrajCL's whole training pipeline for Beijing, skipping steps that are already done.
+Every input and output is in the project database (see utils/db.py); nothing is read from or written to disk.
 
-    .venv-gpu/bin/python train_pipeline.py --dataset beijing             # run everything still missing
-    .venv-gpu/bin/python train_pipeline.py --dataset beijing --save-db   # also save results in the project DB
-    .venv-gpu/bin/python train_pipeline.py --dataset beijing --only pretrain
-    .venv-gpu/bin/python train_pipeline.py --dataset beijing --from finetune
+    python train_pipeline.py --dataset beijing                  # run everything still missing
+    python train_pipeline.py --dataset beijing --only pretrain
+    python train_pipeline.py --dataset beijing --from finetune
 
 Steps, in order (each one needs the output of the one before it):
 
-    prepare    dataset files from ../TSMini/data (trajectories, Frechet ground truth, test sets)
-    node2vec   cell embeddings: a vector per 100 m grid cell, learned from where trajectories go
-    pretrain   contrastive pre-training of the TrajCL encoder (train.py)
-    finetune   fine-tuning to approximate the Frechet distance (train_trajsimi.py)
-    embed      one embedding per trajectory, for similarity search (embed.py)
+    prepare    robustness test sets               -> trajcl.test_trajectory     (prepare_beijing.py)
+    node2vec   a vector per 100 m grid cell       -> trajcl.file data/...        (prepare_beijing.py --node2vec)
+    pretrain   contrastive pre-training           -> trajcl.file exp/snapshots/  (train.py)
+    finetune   fine-tuning to approximate Frechet -> trajcl.file exp/snapshots/  (train_trajsimi.py)
+    embed      one embedding per trajectory       -> trajcl.embedding            (embed.py)
 
-A step counts as done when its output file exists. To redo a step, delete its output
-(paths are printed when the script starts) or use --only / --from, which always run.
+A step counts as done when its output is in the database. To redo a step use --only / --from, which always run.
+Each step's output is also saved in trajcl.training_log as pipeline_<prefix>_<time>_<step>.log.
 
-Prerequisite: ../TSMini/data/<prefix>.h5 and <prefix>_traj_simi_dict_frechet.pkl
-(made by ../TSMini/prepare_rome.py, see the root README).
+Prerequisite: the Beijing dataset (beijing_20200) and its Frechet ground truth in data.dataset,
+data.trajectory and data.ground_truth (see the root README).
 """
 import argparse
 import os
@@ -29,105 +29,76 @@ import time
 from datetime import datetime
 
 from config import Config
+from utils import db
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEASURE = 'frechet'   # config.py defaults to EDwP, which we don't have ground truth for
 STEPS = ['prepare', 'node2vec', 'pretrain', 'finetune', 'embed']
 
 
-def outputs(dataset):
-    """The file each step produces. Its existence means the step is done."""
-    Config.update({'dataset': dataset})
-    p = Config.dataset_prefix
+def outputs(prefix):
+    """Where each step's output is stored."""
     snap = Config.checkpoint_dir
     return {
-        'prepare':  Config.dataset_file + '_newsimi_raw.pkl',        # written last by the prepare step
-        'node2vec': Config.dataset_embs_file,
-        'pretrain': '{}/{}_TrajCL_best.pt'.format(snap, p),
-        'finetune': '{}/{}_trajsimi_TrajCL_{}_best.pt'.format(snap, p, MEASURE),
-        'embed':    '{}/exp/embeddings_{}.npz'.format(HERE, p),
+        'prepare':  'trajcl.test_trajectory ({})'.format(prefix),
+        'node2vec': 'trajcl.file {}, {}'.format(Config.dataset_cell_file, Config.dataset_embs_file),
+        'pretrain': 'trajcl.file {}/{}_TrajCL_best.pt'.format(snap, prefix),
+        'finetune': 'trajcl.file {}/{}_trajsimi_TrajCL_{}_best.pt'.format(snap, prefix, MEASURE),
+        'embed':    'trajcl.embedding ({})'.format(prefix),
     }
 
 
+def step_done(step, prefix):
+    snap = Config.checkpoint_dir
+    if step == 'prepare':
+        return db.test_sets_complete(prefix)
+    if step == 'node2vec':
+        return db.file_exists(Config.dataset_cell_file) and db.file_exists(Config.dataset_embs_file)
+    if step == 'pretrain':
+        return db.file_exists('{}/{}_TrajCL_best.pt'.format(snap, prefix))
+    if step == 'finetune':
+        return db.file_exists('{}/{}_trajsimi_TrajCL_{}_best.pt'.format(snap, prefix, MEASURE))
+    if step == 'embed':
+        return db.embeddings_complete(prefix, '{}_trajsimi_TrajCL_{}_best.pt'.format(prefix, MEASURE))
+    raise ValueError(step)
+
+
 def commands(dataset):
-    """The command each step runs. sys.executable = the Python running this script (.venv-gpu)."""
+    """The command each step runs. sys.executable = the Python running this script."""
     py = sys.executable
     prep = 'prepare_{}.py'.format(dataset)
     return {
         'prepare':  [py, prep],
-        'node2vec': [py, prep, '--node2vec'],   # also redoes 'prepare', which takes under a minute
+        'node2vec': [py, prep, '--node2vec'],   # also redoes 'prepare', which takes about a minute
         'pretrain': [py, 'train.py', '--dataset', dataset],
         'finetune': [py, 'train_trajsimi.py', '--dataset', dataset, '--trajsimi_measure_fn_name', MEASURE],
         'embed':    [py, 'embed.py', '--dataset', dataset, '--trajsimi_measure_fn_name', MEASURE],
     }
 
 
-def run(cmd, log_path):
-    """Run a command, showing its output and also writing it to log_path. Stops the script if it fails."""
-    with open(log_path, 'w') as log:
-        proc = subprocess.Popen(cmd, cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        for line in proc.stdout:
-            sys.stdout.write(line)
-            log.write(line)
-        proc.wait()
+def run(cmd, log_name):
+    """Run a command, showing its output and saving it in trajcl.training_log. Stops the script if it fails."""
+    lines = []
+    proc = subprocess.Popen(cmd, cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        lines.append(line)
+    proc.wait()
+    db.save_log(log_name, ''.join(lines))
     if proc.returncode != 0:
-        sys.exit('\nFAILED (exit code {}): {}\nfull output: {}'.format(proc.returncode, ' '.join(cmd), log_path))
+        sys.exit('\nFAILED (exit code {}): {}\nfull output: trajcl.training_log {}'.format(
+            proc.returncode, ' '.join(cmd), log_name))
 
 
-def save_to_db(dataset):
-    """Store embeddings, models and logs in the project DB (schema trajcl), so nobody has to retrain."""
-    Config.update({'dataset': dataset})
-    root = os.path.dirname(HERE)
-    cmd = ['docker', 'compose', 'run', '--rm', '--build', 'trajcl-import', '--prefix', Config.dataset_prefix]
-    print('\n=== saving to project database: {}'.format(' '.join(cmd)), flush=True)
-    if subprocess.run(cmd, cwd=root).returncode != 0:
-        if database_mode():
-            sys.exit('saving required TrajCL inputs to the database failed; later stages cannot load them')
-        print('WARNING: saving to the database failed. The files on disk are fine; run this again later:\n'
-              '  cd {} && {}'.format(root, ' '.join(cmd)))
-
-
-def database_mode():
-    return (Config.dataset == 'beijing'
-            or os.environ.get('TRAINING_DATA_SOURCE', '').lower() in ('db', 'database')
-            or bool(os.environ.get('PGHOST')))
-
-
-def check_database_inputs(dataset_prefix):
-    from utils.data_loader import _db_connection
-    with _db_connection() as conn, conn.cursor() as cur:
+def check_database_inputs(prefix):
+    with db.connect() as conn, conn.cursor() as cur:
         cur.execute('''SELECT EXISTS (SELECT 1 FROM data.dataset WHERE name = %s),
                               EXISTS (SELECT 1 FROM data.ground_truth_set WHERE dataset = %s AND measure = %s)''',
-                    (dataset_prefix, dataset_prefix, MEASURE))
+                    (prefix, prefix, MEASURE))
         has_dataset, has_truth = cur.fetchone()
     if not has_dataset or not has_truth:
         missing = 'trajectory dataset' if not has_dataset else 'Fréchet ground truth'
-        sys.exit(f'{missing} for {dataset_prefix} is missing from the database; import the dataset zip first')
-
-
-def database_step_exists(step, prefix):
-    """Use PostgreSQL as the cache index; never restore saved inputs to local files."""
-    from utils.data_loader import _db_connection
-    with _db_connection() as conn, conn.cursor() as cur:
-        if step == 'prepare':
-            cur.execute("SELECT count(DISTINCT (variant, rate)) = 11 FROM trajcl.test_trajectory WHERE dataset = %s", (prefix,))
-        elif step == 'node2vec':
-            cur.execute("""SELECT count(*) = 2 FROM trajcl.file WHERE path IN (%s, %s)""",
-                        (f'data/{prefix}_cell100_cellspace.pkl', f'data/{prefix}_cell100_embdim256_embs.pkl'))
-        elif step == 'pretrain':
-            cur.execute("SELECT EXISTS (SELECT 1 FROM trajcl.file WHERE path = %s)",
-                        (f'exp/snapshots/{prefix}_TrajCL_best.pt',))
-        elif step == 'finetune':
-            cur.execute("SELECT EXISTS (SELECT 1 FROM trajcl.file WHERE path = %s)",
-                        (f'exp/snapshots/{prefix}_trajsimi_TrajCL_frechet_best.pt',))
-        elif step == 'embed':
-            cur.execute("""SELECT EXISTS (
-                           SELECT 1 FROM trajcl.embedding e JOIN data.dataset d ON d.name = e.dataset
-                           WHERE e.dataset = %s AND e.model = %s AND
-                                 (SELECT count(*) FROM trajcl.embedding x
-                                  WHERE x.dataset = e.dataset AND x.model = e.model) = d.n)""",
-                        (prefix, f'{prefix}_trajsimi_TrajCL_frechet_best.pt'))
-        return cur.fetchone()[0]
+        sys.exit(f'{missing} for {prefix} is missing from the database; import the dataset zip first')
 
 
 def fmt(seconds):
@@ -138,60 +109,48 @@ def fmt(seconds):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--dataset', required=True, choices=['beijing', 'rome'])
+    ap.add_argument('--dataset', required=True, choices=['beijing'])
     group = ap.add_mutually_exclusive_group()
     group.add_argument('--only', choices=STEPS, help='run just this step, even if it is done')
     group.add_argument('--from', dest='start', choices=STEPS, help='run this step and all later ones')
-    ap.add_argument('--save-db', action='store_true',
-                    help='after node2vec, finetune and embed, save results in the project DB (needs its db running)')
     args = ap.parse_args()
 
     Config.update({'dataset': args.dataset})
-    tsmini = os.path.join(HERE, '..', 'TSMini', 'data', Config.dataset_prefix)
-    if database_mode():
-        check_database_inputs(Config.dataset_prefix)
-    else:
-        for f in [tsmini + '.h5', tsmini + '_traj_simi_dict_{}.pkl'.format(MEASURE)]:
-            if not os.path.isfile(f):
-                sys.exit('missing input: {}\nimport the Beijing zip or set database mode (see the root README)'.format(f))
+    prefix = Config.dataset_prefix
+    check_database_inputs(prefix)
 
     import torch
     print('device: {}'.format(torch.cuda.get_device_name(0) if torch.cuda.is_available()
                                 else 'CPU (no GPU found: this will be slow)'))
 
-    outs, cmds = outputs(args.dataset), commands(args.dataset)
+    outs, cmds = outputs(prefix), commands(args.dataset)
     if args.only:
         forced = [args.only]
     elif args.start:
         forced = STEPS[STEPS.index(args.start):]
     else:
         forced = []
-    todo = [s for s in STEPS if s in forced or (not forced and not (
-        database_step_exists(s, Config.dataset_prefix) if database_mode() else os.path.isfile(outs[s]))) ]
+    todo = [s for s in STEPS if s in forced or (not forced and not step_done(s, prefix))]
 
-    print('\nsteps for {}:'.format(Config.dataset_prefix))
+    print('\nsteps for {}:'.format(prefix))
     for s in STEPS:
         print('  {:9} {:5}  {}'.format(s, 'RUN' if s in todo else 'skip', outs[s]))
     if not todo:
         print('\nnothing to do: every step is done. Use --only or --from to redo a step.')
         return
 
-    os.makedirs(os.path.join(HERE, 'exp', 'log'), exist_ok=True)
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     timings = []
     t_all = time.time()
     for s in todo:
-        log_path = os.path.join(HERE, 'exp', 'log', 'pipeline_{}_{}_{}.log'.format(Config.dataset_prefix, stamp, s))
         print('\n=== {}  started {}  ({})'.format(s, datetime.now().strftime('%H:%M:%S'), ' '.join(cmds[s][1:])),
               flush=True)
         t0 = time.time()
-        run(cmds[s], log_path)
-        if not os.path.isfile(outs[s]):
+        run(cmds[s], 'pipeline_{}_{}_{}.log'.format(prefix, stamp, s))
+        if not step_done(s, prefix):
             sys.exit('step {} finished but its output is missing: {}'.format(s, outs[s]))
         timings.append((s, time.time() - t0))
         print('=== {}  done in {}'.format(s, fmt(timings[-1][1])), flush=True)
-        if database_mode() or (args.save_db and s in ('node2vec', 'pretrain', 'finetune', 'embed')):
-            save_to_db(args.dataset)
 
     print('\nall done in {}'.format(fmt(time.time() - t_all)))
     for s, t in timings:
