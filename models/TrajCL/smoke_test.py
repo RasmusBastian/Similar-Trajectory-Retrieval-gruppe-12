@@ -147,7 +147,7 @@ def main():
     values = [df.merc_seq.values for df in frames]
     dataset = {'trains_traj': values[0], 'evals_traj': values[1], 'tests_traj': values[2],
                'trains_simi': simi[0], 'evals_simi': simi[1], 'tests_simi': simi[2],
-               'max_distance': max_distance}
+               'max_distance': max_distance, 'n_trains_full': len(values[0])}
     TrajSimi.load_trajsimi_dataset = staticmethod(lambda: dataset)
 
     encoder = TrajCL().load_checkpoint().to(Config.device)
