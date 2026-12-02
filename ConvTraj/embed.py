@@ -27,8 +27,8 @@ PREFIXES = {'rome': 'rome_20200', 'beijing': 'beijing_20200'}
 MEASURE = 'frechet'
 
 
-def train_flag(prefix):
-    return '{}_{}'.format(prefix, MEASURE)
+def train_flag(prefix, measure=MEASURE):
+    return '{}_{}'.format(prefix, measure)
 
 
 def hitting_ratio(preds, truths, pred_topk, truth_topk):
@@ -47,10 +47,10 @@ def evaluate(test_emb, truth):
             'hr20in5': hitting_ratio(pred, truth, 20, 5)}
 
 
-def run(data_dir, exp_dir, prefix, out_npz):
+def run(data_dir, exp_dir, prefix, out_npz, measure=MEASURE):
     meta = json.load(open(os.path.join(data_dir, 'meta.json')))
-    flag = train_flag(prefix)
-    feature_path = os.path.join(exp_dir, 'feature_dir', '{}_feature_{}'.format(MEASURE, flag))
+    flag = train_flag(prefix, measure)
+    feature_path = os.path.join(exp_dir, 'feature_dir', '{}_feature_{}'.format(measure, flag))
     if not os.path.isfile(feature_path):
         raise SystemExit('embeddings not found: {} (run train.py first)'.format(feature_path))
     emb_listorder = np.asarray(pickle.load(open(feature_path, 'rb')), dtype=np.float32)
@@ -61,7 +61,7 @@ def run(data_dir, exp_dir, prefix, out_npz):
     emb[order] = emb_listorder
 
     q0, q1 = meta['train_set'], meta['train_set'] + meta['query_set']
-    metrics = evaluate(emb_listorder[q0:q1], np.load(os.path.join(data_dir, '{}_test_truth.npy'.format(MEASURE))))
+    metrics = evaluate(emb_listorder[q0:q1], np.load(os.path.join(data_dir, '{}_test_truth.npy'.format(measure))))
     print('test ({} trajectories): '.format(q1 - q0) + ', '.join('{} {:.4f}'.format(k, v) for k, v in metrics.items()))
     with open(os.path.join(exp_dir, 'metrics.json'), 'w') as f:
         json.dump(metrics, f, indent=2)
