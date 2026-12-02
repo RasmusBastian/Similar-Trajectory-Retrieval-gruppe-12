@@ -1,0 +1,7 @@
+k,measure_a,measure_b,avg_overlap,share_identical,share_nothing_shared
+5,frechet,hausdorff,0.4562,0.0180,0.0645
+5,frechet,dtw,0.4998,0.0265,0.0420
+5,hausdorff,dtw,0.3970,0.0080,0.0945
+20,frechet,hausdorff,0.5343,0.0000,0.0000
+20,frechet,dtw,0.5629,0.0000,0.0015
+20,hausdorff,dtw,0.5074,0.0000,0.0025

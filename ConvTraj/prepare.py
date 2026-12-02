@@ -6,6 +6,7 @@ splits and Frechet ground truth. Run from this folder after TSMini has its files
 
     .venv/bin/python prepare.py --dataset rome
     .venv/bin/python prepare.py --dataset beijing
+    .venv/bin/python prepare.py --dataset beijing --measure hausdorff   # another ground truth, see below
 
 Reads   ../TSMini/data/<prefix>.h5                              trajectories (Web-Mercator metres)
         ../TSMini/data/<prefix>_traj_simi_dict_frechet.pkl      ground truth (upper-triangular, metres)
@@ -23,6 +24,11 @@ meta.json's "order"[k] is the h5 index (= tsmini.trajectory.idx) of row k of tra
 
 Distances are divided by max_distance like TSMini does, so they are 0..1 and the triplet loss
 works on the same scale as upstream's Porto/Geolife distances (which are in degrees).
+
+--measure (frechet, hausdorff or dtw; default frechet) picks TSMini's ground truth file. The distance files are
+named after the measure, so several measures live side by side in data/<prefix>/. traj_list and meta.json do not
+depend on the measure: if they already exist, only the measure's two distance files (and meta_<measure>.json with
+its max_distance) are written, after checking that the trajectory order is unchanged.
 """
 import argparse
 import json
@@ -38,7 +44,7 @@ TSMINI_DATA = os.path.join(HERE, '..', 'TSMini', 'data')
 PREFIXES = {'rome': 'rome_20200', 'beijing': 'beijing_20200'}
 R_EARTH = 6378137.0  # Web Mercator sphere radius, as in TSMini/prepare_rome.py
 N_TOTAL, N_TRAIN, N_EVAL, N_TEST = 10000, 7000, 1000, 2000
-MEASURE = 'frechet'
+MEASURES = ('frechet', 'hausdorff', 'dtw')
 
 
 def merc_to_lonlat(xy):
@@ -63,7 +69,7 @@ def split_indices(n):
     return train, test, rest
 
 
-def build(trajs_merc, simi, out_dir, prefix):
+def build(trajs_merc, simi, out_dir, prefix, measure='frechet'):
     """trajs_merc: list of (len, 2) arrays in h5 order. simi: TSMini's pkl tuple."""
     trains_simi, _evals_simi, tests_simi, max_distance = simi
     n = len(trajs_merc)
@@ -77,23 +83,34 @@ def build(trajs_merc, simi, out_dir, prefix):
     assert np.asarray(tests_simi).shape == (N_TEST, N_TEST)
 
     os.makedirs(out_dir, exist_ok=True)
-    with open(os.path.join(out_dir, 'traj_list'), 'wb') as f:
-        pickle.dump(traj_list, f, protocol=4)
-    with open(os.path.join(out_dir, '{}_train_distance_matrix_result'.format(MEASURE)), 'wb') as f:
+    meta_path = os.path.join(out_dir, 'meta.json')
+    only_distances = measure != 'frechet' and os.path.isfile(meta_path)
+    if only_distances:
+        old = json.load(open(meta_path))
+        if old['order'] != order:
+            raise SystemExit('{} has a different trajectory order; rerun prepare.py without --measure first'.format(meta_path))
+    else:
+        with open(os.path.join(out_dir, 'traj_list'), 'wb') as f:
+            pickle.dump(traj_list, f, protocol=4)
+    with open(os.path.join(out_dir, '{}_train_distance_matrix_result'.format(measure)), 'wb') as f:
         pickle.dump(train_matrix, f, protocol=4)
     # not named *_test_distance_matrix_result on purpose: train.py would load it as query x base
-    np.save(os.path.join(out_dir, '{}_test_truth.npy'.format(MEASURE)), full_matrix(tests_simi, max_distance))
-    meta = {'prefix': prefix, 'measure': MEASURE, 'max_distance': float(max_distance),
-            'train_set': len(train), 'query_set': len(test), 'base_set': len(rest), 'order': order}
-    with open(os.path.join(out_dir, 'meta.json'), 'w') as f:
-        json.dump(meta, f)
-    print('wrote {}: {} trajectories (train {}, query {}, base {}), max_distance {:.1f} m'.format(
-        out_dir, n, len(train), len(test), len(rest), max_distance))
+    np.save(os.path.join(out_dir, '{}_test_truth.npy'.format(measure)), full_matrix(tests_simi, max_distance))
+    if only_distances:
+        with open(os.path.join(out_dir, 'meta_{}.json'.format(measure)), 'w') as f:
+            json.dump({'measure': measure, 'max_distance': float(max_distance)}, f)
+    else:
+        meta = {'prefix': prefix, 'measure': measure, 'max_distance': float(max_distance),
+                'train_set': len(train), 'query_set': len(test), 'base_set': len(rest), 'order': order}
+        with open(meta_path, 'w') as f:
+            json.dump(meta, f)
+    print('wrote {} ({}): {} trajectories (train {}, query {}, base {}), max_distance {:.1f} m'.format(
+        out_dir, measure, n, len(train), len(test), len(rest), max_distance))
 
 
-def load_tsmini(prefix):
+def load_tsmini(prefix, measure='frechet'):
     h5_path = os.path.join(TSMINI_DATA, prefix + '.h5')
-    pkl_path = os.path.join(TSMINI_DATA, '{}_traj_simi_dict_{}.pkl'.format(prefix, MEASURE))
+    pkl_path = os.path.join(TSMINI_DATA, '{}_traj_simi_dict_{}.pkl'.format(prefix, measure))
     for p in (h5_path, pkl_path):
         if not os.path.isfile(p):
             raise SystemExit('missing {} (run TSMini/prepare_rome.py or unpack the shared zip first)'.format(p))
@@ -108,10 +125,11 @@ def load_tsmini(prefix):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dataset', required=True, choices=list(PREFIXES))
+    ap.add_argument('--measure', default='frechet', choices=MEASURES)
     args = ap.parse_args()
     prefix = PREFIXES[args.dataset]
-    trajs, simi = load_tsmini(prefix)
-    build(trajs, simi, os.path.join(HERE, 'data', prefix), prefix)
+    trajs, simi = load_tsmini(prefix, args.measure)
+    build(trajs, simi, os.path.join(HERE, 'data', prefix), prefix, args.measure)
 
 
 if __name__ == '__main__':
