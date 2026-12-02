@@ -79,6 +79,23 @@ python models/scripts/query_models.py --model trajcl --idx 210
 
 Replace `210` with an existing trajectory index (`0`–`49933`). Use `--k` to change the number of displayed matches or `--rerank` to change the exact reranking candidate count.
 
+`search.py` does the same search in Python, with plots (reads `data.trajectory`, `trajcl.embedding` and the pipeline
+logs in `trajcl.training_log`; the png files go where `--plot` / `--grid` say):
+
+```bash
+python search.py query --idx 5 --k 10 --plot q.png --grid g.png
+python search.py eval --nq 100 --plot eval.png
+python search.py curves --plot curves.png
+```
+
+### Training-set size experiment
+
+`run_fraction_experiment.py` fine-tunes the pre-trained model on 20/40/60/80/100% of the 7,000 training
+trajectories (`train_trajsimi.py --trajsimi_train_frac`, same eval/test sets and batches per epoch). Each model is
+saved as `..._best_frac<pct>.pt` in `trajcl.file` and each run's output in `trajcl.training_log`
+(`fraction_<prefix>_<pct>pct.log`); the scores go to `../results/<prefix>/trajcl_fraction_experiment.csv`.
+Fractions already in that file are skipped.
+
 ### Differences from upstream
 
 Changes that can affect results:

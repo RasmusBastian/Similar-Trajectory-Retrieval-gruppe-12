@@ -44,7 +44,7 @@ The repository is grouped into five areas:
 
 ```
 database/    SQL schemas, database scripts, and shared database snapshots
-models/      TSMini, TrajCL, map matching, and model utilities
+models/      TSMini, TrajCL, ConvTraj, map matching, comparison scripts (models/scripts) and results (models/results)
 frontend/    ASP.NET Core API and core domain
 kubernetes/  Kubernetes manifests and server deployment notes
 tests/       .NET and Python test configuration
@@ -176,6 +176,40 @@ Replace `210` with a trajectory index from `0` to `49933`. Use `--k 5` to show 5
 TSMini inputs use `data.dataset`, `data.trajectory`, and `data.ground_truth`. TrajCL's robustness inputs
 use `trajcl.test_trajectory`; cell-space data and model files are stored in `trajcl.file`.
 
+### Comparing the models
+
+Both scripts only read the database and write their output to `models/results/<prefix>/`. Run them from the
+repository root with TrajCL's Python environment (it has numpy, pandas, psycopg and matplotlib):
+
+```powershell
+python models/scripts/compare_models.py --prefix beijing_20200 --nq 100 --query 5   # TSMini vs TrajCL vs exact Fréchet
+python models/scripts/compare_ground_truths.py --prefix beijing_20200               # Fréchet vs Hausdorff vs DTW
+```
+
+`compare_models.py` uses `tsmini.embedding` and `trajcl.embedding` (the full-data models; pick others with
+`--tsmini-model` / `--trajcl-model`) and the test scores in each model's `training_log`. `compare_ground_truths.py`
+compares every measure in `data.ground_truth_set`, so it needs at least two measures imported.
+
+### Training-set size experiment
+
+`run_fraction_experiment.py` in `models/TSMini`, `models/TrajCL` and `models/ConvTraj` trains each model on 20, 40,
+60, 80 and 100% of the 7,000 training trajectories (same eval/test sets), and appends the test scores to
+`models/results/<prefix>/<model>_fraction_experiment.csv`. TSMini and TrajCL read and write the database
+(models as `..._best_frac<pct>.pt` in `<schema>.file`, output in `<schema>.training_log`).
+
+### ConvTraj
+
+[ConvTraj](models/ConvTraj/) (VLDB 2025, CNN-based) trains on the same trajectories, splits and Fréchet ground truth
+as TSMini and TrajCL, and reports the same HR@5/HR@20/R5@20 on the test split. See
+[models/ConvTraj/readme.md](models/ConvTraj/readme.md):
+
+```bash
+cd models/ConvTraj && python train_pipeline.py --dataset beijing
+```
+
+`prepare.py` reads its input from the `data` schema. ConvTraj has no schema of its own yet, so its prepared
+input, models and embeddings are local files in `models/ConvTraj/data/` and `models/ConvTraj/exp/` (ignored by git).
+
 ## C#
 
 Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download).
@@ -197,7 +231,7 @@ When run outside Docker, the API connects to the Docker database on `localhost:5
 
 ## Python
 
-TSMini, TrajCL, and map matching each have their own `requirements.txt`. Create the environment from the project folder whose code you plan to run. For example, for TrajCL:
+TSMini, TrajCL, ConvTraj, and map matching each have their own `requirements.txt`. Create the environment from the project folder whose code you plan to run. For example, for TrajCL:
 
 ```powershell
 cd models/TrajCL

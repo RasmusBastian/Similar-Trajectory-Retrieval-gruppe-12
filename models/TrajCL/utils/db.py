@@ -187,6 +187,28 @@ def save_embeddings(prefix, model, embeddings):
                 copy.write_row((prefix, model, idx, vector.tolist()))
 
 
+def load_embeddings(prefix, model=None):
+    """(embeddings [n, dim] float32 with row i = trajectory idx i, model name) from trajcl.embedding.
+    model=None takes the only model stored for the dataset."""
+    with connect() as conn, conn.cursor() as cur:
+        if model is None:
+            cur.execute('SELECT DISTINCT model FROM trajcl.embedding WHERE dataset = %s ORDER BY model', (prefix,))
+            models = [r[0] for r in cur]
+            if len(models) != 1:
+                raise RuntimeError(f'{prefix}: trajcl.embedding holds {len(models)} models {models}; pick one with --model'
+                                   if models else f'{prefix}: no embeddings in trajcl.embedding; run embed.py first')
+            model = models[0]
+        cur.execute('SELECT idx, embedding FROM trajcl.embedding WHERE dataset = %s AND model = %s ORDER BY idx',
+                    (prefix, model))
+        rows = cur.fetchall()
+    if not rows:
+        raise RuntimeError(f'{prefix}: no embeddings for model {model} in trajcl.embedding')
+    emb = np.empty((len(rows), len(rows[0][1])), dtype=np.float32)
+    for idx, vector in rows:
+        emb[idx] = vector
+    return emb, model
+
+
 def embeddings_complete(prefix, model):
     with connect() as conn, conn.cursor() as cur:
         cur.execute("""SELECT (SELECT count(*) FROM trajcl.embedding WHERE dataset = %s AND model = %s)
@@ -199,6 +221,15 @@ def save_log(file_name, content):
     with connect() as conn, conn.cursor() as cur:
         cur.execute('INSERT INTO trajcl.training_log (file_name, content) VALUES (%s, %s) '
                     'ON CONFLICT (file_name) DO UPDATE SET content = EXCLUDED.content', (file_name, content))
+
+
+def latest_log(pattern):
+    """Content of the newest trajcl.training_log entry whose file_name matches the SQL LIKE pattern, or ''."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute('SELECT content FROM trajcl.training_log WHERE file_name LIKE %s ORDER BY file_name DESC LIMIT 1',
+                    (pattern,))
+        row = cur.fetchone()
+    return row[0] if row else ''
 
 
 class LogHandler(logging.Handler):

@@ -25,10 +25,11 @@ Scripts, in the order the data flows:
 | `import_to_db.py` | Loads those two files into the `data` schema (`docker compose run --rm --build tsmini-import`). |
 | `train_trajsimi.py` | Trains TSMini on the 10,000-trajectory slice from `data.trajectory` / `data.ground_truth`; saves the best model in `tsmini.file` and the log in `tsmini.training_log`. |
 | `search.py` | `embed` writes one vector per trajectory to `tsmini.embedding`; `query` / `eval` search them and compare with exact Frechet. |
+| `run_fraction_experiment.py` | Trains on 20/40/60/80/100% of the training trajectories (`--trajsimi_train_frac`); models as `..._best_frac<pct>.pt` in `tsmini.file`, output in `tsmini.training_log`, scores in `../results/<prefix>/tsmini_fraction_experiment.csv`. |
 
 ```bash
 pip install -r requirements.txt
-python train_trajsimi.py --dataset beijing --trajsimi_measure_fn_name frechet   # training (not needed for search)
+python train_trajsimi.py --dataset beijing --trajsimi_measure_fn_name frechet --trajsimi_epoch 30   # training (not needed for search)
 python search.py embed                       # embeddings of the model in tsmini.file
 python search.py query --idx 5 --k 10        # most similar trajectories to #5
 python search.py eval  --nq 200              # embedding search vs exact search

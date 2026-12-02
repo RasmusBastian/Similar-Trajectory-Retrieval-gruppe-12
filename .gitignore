@@ -28,3 +28,6 @@ models/TSMini/data/*.pkl
 
 # Database dumps made by database/scripts/database_dump.py (shared via Google Drive, not git)
 database/shared/
+
+# models/scripts/compare_models.py: exact Frechet cache (large, recomputed when missing)
+models/results/*/exact_cache.npz
