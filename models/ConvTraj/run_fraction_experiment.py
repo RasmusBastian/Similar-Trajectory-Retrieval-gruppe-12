@@ -6,25 +6,26 @@ the same experiment as ../TSMini/run_fraction_experiment.py and ../TrajCL/run_fr
     python run_fraction_experiment.py --dataset beijing
     python run_fraction_experiment.py --dataset beijing --fractions 0.2 0.4
 
-Needs data/<prefix>/ from prepare.py (train_pipeline.py runs it). Every run:
+Reads the trajectories and the Frechet ground truth from the database's data schema through convtraj.input_row
+(prepare.py, run here if it is missing). Every run:
   - uses upstream's --train_ratio, which keeps the first share of the training trajectories. prepare.py keeps
     TSMini's order, so these are the same trajectories as in the TSMini and TrajCL runs, and the subsets are nested;
   - has as many anchors (and batches) per epoch as the full training set (local change in mynn/Traj_KNN.py);
   - trains 200 epochs and keeps the last one, as upstream does, with the same seed (666);
   - is scored on the same 2,000 test trajectories with embed.py's hitting_ratio.
-Each run writes to exp/<prefix>_frac<pct>/, so the normal model in exp/<prefix>/ is not touched.
-ConvTraj is not in the database yet, so its models, embeddings and logs stay in exp/ (git-ignored).
+Each run's model goes to convtraj.file exp/<prefix>_frac<pct>/model/..., its scores to exp/<prefix>_frac<pct>/metrics.json
+and its training output to convtraj.training_log, so the normal model is not touched. Its embeddings are not stored.
 Results are appended to ../results/<prefix>/convtraj_fraction_experiment.csv; fractions already there are skipped.
 """
 import argparse
 import csv
-import json
 import os
 import subprocess
 import sys
 import time
 
-from embed import MEASURE, PREFIXES, run as embed_run, train_flag
+from embed import MEASURE, PREFIXES, run_db, train_flag
+from tools import db
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIELDS = ['fraction', 'n_train', 'hr5', 'hr20', 'hr20in5', 'epochs', 'train_time_s', 'log']
@@ -39,12 +40,10 @@ def main():
     args = ap.parse_args()
 
     prefix = PREFIXES[args.dataset]
-    data_dir = os.path.join(HERE, 'data', prefix)
-    if not os.path.isfile(os.path.join(data_dir, 'meta.json')):
-        sys.exit('missing {}/meta.json: run prepare.py (or train_pipeline.py) first'.format(data_dir))
-    n_full = json.load(open(os.path.join(data_dir, 'meta.json')))['train_set']
+    if not db.has_input_rows(prefix):
+        subprocess.run([sys.executable, 'prepare.py', '--dataset', args.dataset], cwd=HERE, check=True)
+    n_full = db.load_order(prefix)[1]['train_set']
 
-    os.makedirs(os.path.join(HERE, 'exp', 'log'), exist_ok=True)
     os.makedirs(os.path.join(HERE, '..', 'results', prefix), exist_ok=True)
     out = os.path.join(HERE, '..', 'results', prefix, 'convtraj_fraction_experiment.csv')
     done = set()
@@ -58,26 +57,22 @@ def main():
             print('{}%: already in {}, skipping'.format(pct, out))
             continue
         exp_dir = os.path.join(HERE, 'exp', '{}_frac{}'.format(prefix, pct))
-        log_path = os.path.join(HERE, 'exp', 'log', 'fraction_{}_{}pct.log'.format(prefix, pct))
-        cmd = [sys.executable, '-u', 'train.py', '--train_flag', train_flag(prefix), '--dist_type', MEASURE,
-               '--epoch_num', str(args.epochs), '--test_epoch', str(args.epochs), '--device', args.device,
-               '--train_ratio', str(frac), '--root_read_path', data_dir, '--root_write_path', exp_dir]
+        log_name = db.log_name('fraction', os.path.basename(exp_dir))
+        cmd = [sys.executable, '-u', 'train.py', '--dataset', prefix, '--train_flag', train_flag(prefix),
+               '--dist_type', MEASURE, '--epoch_num', str(args.epochs), '--test_epoch', str(args.epochs),
+               '--device', args.device, '--train_ratio', str(frac), '--root_write_path', exp_dir]
         print('\n=== {}% of the training trajectories  ({})'.format(pct, time.strftime('%H:%M:%S')), flush=True)
 
         t0 = time.time()
-        with open(log_path, 'w') as log:
-            proc = subprocess.Popen(cmd, cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            for line in proc.stdout:
-                sys.stdout.write(line)
-                log.write(line)
-            proc.wait()
+        code = db.run_logged(cmd, HERE, log_name)
         train_time = time.time() - t0
-        if proc.returncode != 0:
-            sys.exit('\n{}% FAILED (exit code {}), see {}'.format(pct, proc.returncode, log_path))
+        if code != 0:
+            sys.exit('\n{}% FAILED (exit code {}), see convtraj.training_log {}'.format(pct, code, log_name))
 
-        metrics = embed_run(data_dir, exp_dir, prefix, os.path.join(exp_dir, 'embeddings.npz'))
+        metrics = run_db(prefix, exp_dir, MEASURE, model='{}_frac{}'.format(train_flag(prefix), pct),
+                         save_embeddings=False)
         row = {'fraction': frac, 'n_train': int(n_full * frac), 'epochs': args.epochs,
-               'train_time_s': round(train_time), 'log': os.path.relpath(log_path, HERE)}
+               'train_time_s': round(train_time), 'log': log_name}
         row.update({k: round(float(v), 6) for k, v in metrics.items()})
 
         new_file = not os.path.isfile(out)

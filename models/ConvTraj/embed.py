@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """
-After train.py: put ConvTraj's embeddings back in trajectory order (data.trajectory.idx) and evaluate them on
-the shared test split with the same metrics as TSMini and TrajCL (HR@5, HR@20, R5@20).
+After train.py: put ConvTraj's embeddings back in trajectory order (data.trajectory.idx), evaluate them on the shared
+test split with the same metrics as TSMini and TrajCL (HR@5, HR@20, R5@20) and store them in the database.
 
-    python embed.py --dataset beijing
+    python embed.py --dataset beijing                      # the Frechet model (exp/beijing_20200/)
+    python embed.py --dataset beijing --measure hausdorff  # the model run_measures.py trained (exp/beijing_20200_hausdorff/)
 
-Reads   exp/<prefix>/feature_dir/frechet_feature_<prefix>_frechet   embeddings in traj_list order (train.py)
-        data/<prefix>/meta.json, data/<prefix>/frechet_test_truth.npy (prepare.py)
-Writes  exp/embeddings_<prefix>.npz   emb: [n, 128] float32, row i = trajectory i (= data.trajectory.idx),
-                                      model: checkpoint file name
-        exp/<prefix>/metrics.json
+Reads   exp/<run>/feature_dir/<measure>_feature_<flag>   embeddings in convtraj.input_row order (train.py's scratch output)
+        convtraj.input_row                                row order
+        data.ground_truth (split 'test')                  the measure's 2000 x 2000 test ground truth / max_distance
+Writes  convtraj.embedding   model <prefix>_<measure>, row idx = data.trajectory.idx
+        convtraj.file        exp/<run>/metrics.json
 
-The Euclidean (L2) distance between two embeddings approximates Frechet / max_distance,
+The Euclidean (L2) distance between two embeddings approximates the measure / max_distance,
 because that is the distance ConvTraj's triplet loss trains (all_feature_distance_type = euclidean).
+run() does the same on files made by prepare.build(), for smoke_test.py.
 """
 import argparse
 import json
@@ -47,13 +49,47 @@ def evaluate(test_emb, truth):
             'hr20in5': hitting_ratio(pred, truth, 20, 5)}
 
 
+def run_dir(prefix, measure=MEASURE):
+    """exp/ folder of the normal model of a measure: Frechet in exp/<prefix>/, others in exp/<prefix>_<measure>/."""
+    return os.path.join(HERE, 'exp', prefix if measure == MEASURE else '{}_{}'.format(prefix, measure))
+
+
+def load_features(exp_dir, flag, measure):
+    feature_path = os.path.join(exp_dir, 'feature_dir', '{}_feature_{}'.format(measure, flag))
+    if not os.path.isfile(feature_path):
+        raise SystemExit('embeddings not found: {} (run train.py first, e.g. train_pipeline.py --from train)'.format(
+            feature_path))
+    return np.asarray(pickle.load(open(feature_path, 'rb')), dtype=np.float32)
+
+
+def run_db(prefix, exp_dir, measure=MEASURE, model=None, save_embeddings=True):
+    """Evaluate the embeddings train.py extracted into exp_dir and store the scores (and embeddings) in the database."""
+    from tools import db
+    flag = train_flag(prefix, measure)
+    model = model or flag
+    emb_listorder = load_features(exp_dir, flag, measure)
+    order, meta = db.load_order(prefix)
+    if len(emb_listorder) != len(order):
+        raise SystemExit('{} embeddings but {} rows in convtraj.input_row; rerun train.py'.format(
+            len(emb_listorder), len(order)))
+    emb = np.empty_like(emb_listorder)
+    emb[np.asarray(order)] = emb_listorder
+
+    q0, q1 = meta['train_set'], meta['train_set'] + meta['query_set']
+    metrics = evaluate(emb_listorder[q0:q1], db.load_test_truth(prefix, measure, order, meta))
+    print('test ({} trajectories, {}): '.format(q1 - q0, measure) +
+          ', '.join('{} {:.4f}'.format(k, v) for k, v in metrics.items()))
+    run_name = os.path.basename(os.path.normpath(exp_dir))
+    db.save_json('exp/{}/metrics.json'.format(run_name), dict(metrics, model=model, measure=measure))
+    if save_embeddings:
+        db.save_embeddings(prefix, model, emb)
+    return metrics
+
+
 def run(data_dir, exp_dir, prefix, out_npz, measure=MEASURE):
     meta = json.load(open(os.path.join(data_dir, 'meta.json')))
     flag = train_flag(prefix, measure)
-    feature_path = os.path.join(exp_dir, 'feature_dir', '{}_feature_{}'.format(measure, flag))
-    if not os.path.isfile(feature_path):
-        raise SystemExit('embeddings not found: {} (run train.py first)'.format(feature_path))
-    emb_listorder = np.asarray(pickle.load(open(feature_path, 'rb')), dtype=np.float32)
+    emb_listorder = load_features(exp_dir, flag, measure)
 
     order = np.asarray(meta['order'])
     assert len(emb_listorder) == len(order)
@@ -74,10 +110,10 @@ def run(data_dir, exp_dir, prefix, out_npz, measure=MEASURE):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dataset', required=True, choices=list(PREFIXES))
+    ap.add_argument('--measure', default=MEASURE, choices=['frechet', 'hausdorff', 'dtw'])
     args = ap.parse_args()
     prefix = PREFIXES[args.dataset]
-    run(os.path.join(HERE, 'data', prefix), os.path.join(HERE, 'exp', prefix), prefix,
-        os.path.join(HERE, 'exp', 'embeddings_{}.npz'.format(prefix)))
+    run_db(prefix, run_dir(prefix, args.measure), args.measure)
 
 
 if __name__ == '__main__':

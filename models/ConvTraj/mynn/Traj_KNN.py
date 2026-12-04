@@ -63,7 +63,11 @@ class NeuTrajTrainer(object):
         self.pad_total_train_lat_onehot    = self.pad_total_lat_onehot[:self.my_config.my_dict["train_set"]]
         self.pad_total_train_lon_lat_image = self.pad_total_lon_lat_image[:self.my_config.my_dict["train_set"]]
 
-        self.train_distance_matrix = pickle.load(open(train_dist_matrix_path, 'rb'))
+        # local change: also accepts the matrix itself (train.py --dataset reads it from the database)
+        if isinstance(train_dist_matrix_path, str):
+            self.train_distance_matrix = pickle.load(open(train_dist_matrix_path, 'rb'))
+        else:
+            self.train_distance_matrix = np.asarray(train_dist_matrix_path)
         
 
         if self.my_config.my_dict["dist_type"] == "dtw" or self.my_config.my_dict["dist_type"] == "edr":
@@ -89,7 +93,7 @@ class NeuTrajTrainer(object):
             self.train_knn[i] = np.argsort(self.train_distance_matrix[i][:self.final_traj_train_num])
 
         # local change: skip when there is no test matrix (ours is evaluated by embed.py instead)
-        if ("0_porto_all" not in self.my_config.my_dict["root_read_path"]) and os.path.isfile(test_dist_matrix_path):
+        if ("0_porto_all" not in self.my_config.my_dict["root_read_path"]) and test_dist_matrix_path and os.path.isfile(test_dist_matrix_path):
             self.test_distance_matrix  = pickle.load(open(test_dist_matrix_path, 'rb'))
             if self.my_config.my_dict["dist_type"] == "dtw" or self.my_config.my_dict["dist_type"] == "edr":
                 self.test_distance_matrix  = self.test_distance_matrix / np.max(self.train_distance_matrix)
