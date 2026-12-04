@@ -57,8 +57,11 @@ jobs:
           POSTGRES_DB: trajectories
         ports:
           - 5432:5432
+        # -h 127.0.0.1: check over TCP. Without it pg_isready uses the Unix socket, which also answers while the
+        # image's temporary first-start server (which installs PostGIS, TCP off) runs, so the job could start
+        # before the real server listens and psql failed with exit code 2.
         options: >-
-          --health-cmd "pg_isready -U str -d trajectories"
+          --health-cmd "pg_isready -h 127.0.0.1 -U str -d trajectories"
           --health-interval 2s
           --health-timeout 5s
           --health-retries 30
@@ -76,7 +79,9 @@ jobs:
 
       - name: Create database schemas
         working-directory: database/db/init
-        run: for f in *.sql; do psql -v ON_ERROR_STOP=1 -q -f "$f"; done
+        run: |
+          for i in $(seq 30); do pg_isready -q && break; sleep 1; done
+          for f in *.sql; do psql -v ON_ERROR_STOP=1 -q -f "$f"; done
 
       - uses: actions/setup-python@v5
         with:
