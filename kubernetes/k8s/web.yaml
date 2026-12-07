@@ -1,0 +1,108 @@
+# The demo UI (web/) on https://cs-astep02.srv.aau.dk/similar-trajectories/, linked from the aSTEP hub.
+# Applied by .github/workflows/deploy.yml on every push to main in the astep-aau repo.
+#
+# Status:  kubectl get pods -n main -l app=similar-trajectories
+# Logs:    kubectl logs -n main deploy/similar-trajectories
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: similar-trajectories
+  namespace: main
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: similar-trajectories
+  template:
+    metadata:
+      labels:
+        app: similar-trajectories
+    spec:
+      containers:
+        - name: similar-trajectories
+          # The workflow replaces :latest with the commit's image on every deploy.
+          image: ghcr.io/astep-aau/similar-trajectories:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            - name: BASE_PATH
+              value: /similar-trajectories
+            # The shared aSTEP database. server.js reads the standard PG* variables.
+            - name: PGHOST
+              value: dataset-postgres.main.svc.cluster.local
+            - name: PGPORT
+              value: "5432"
+            - name: PGDATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_DB
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_USER
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: similar-trajectories
+  namespace: main
+spec:
+  selector:
+    app: similar-trajectories
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+  type: ClusterIP
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: similar-trajectories
+  namespace: main
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - cs-astep02.srv.aau.dk
+      secretName: cs-astep02-tls
+  rules:
+    - host: cs-astep02.srv.aau.dk
+      http:
+        paths:
+          # Passed on unchanged: /similar-trajectories/api/options reaches the app as such (see BASE_PATH).
+          - path: /similar-trajectories
+            pathType: Prefix
+            backend:
+              service:
+                name: similar-trajectories
+                port:
+                  number: 80

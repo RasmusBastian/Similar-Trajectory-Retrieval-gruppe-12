@@ -237,5 +237,16 @@ app.use((err, req, res, next) => {
 // not when the tests import it. The tests start their own server on a free port.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT ?? 3000);
-  app.listen(port, () => console.log(`Demo UI on http://localhost:${port}`));
+  // On the aSTEP server the site lives under a sub-path, e.g. BASE_PATH=/similar-trajectories.
+  // Locally BASE_PATH is unset and everything is served from /.
+  const base = (process.env.BASE_PATH ?? "").replace(/\/+$/, "");
+  const server = base ? express() : app;
+  if (base) {
+    // The page uses relative paths (style.css, api/...), so /similar-trajectories must become
+    // /similar-trajectories/ first, or the browser would look for them at the root of the server.
+    server.use((req, res, next) =>
+      req.path === base ? res.redirect(301, base + "/" + req.originalUrl.slice(base.length)) : next());
+    server.use(base, app);
+  }
+  server.listen(port, () => console.log(`Demo UI on http://localhost:${port}${base}/`));
 }
