@@ -12,21 +12,19 @@ The only requirement is [Docker Desktop](https://www.docker.com/products/docker-
 docker compose up -d
 ```
 
-This starts three containers:
+This starts PostgreSQL only. It creates an empty database and applies the schemas in `database/db/init/`:
 
 | Service | What it does | Where |
 |---|---|---|
 | `db` | PostgreSQL 17 + PostGIS | `localhost:5433` (user `str`, password `str`, database `trajectories`) |
-| `importer` | Imports the road network and travel times from `legacy/` into `db`, then exits. Skipped if the data is already there | — |
-| `api` | The C# API | <http://localhost:5038/health> |
 
-The first start takes a few minutes (downloading images and building), later starts take seconds.
+Start the API separately when needed: `docker compose --profile api up -d --build api`.
 
 ```bash
 docker compose ps                  # status
-docker compose logs -f api         # follow the API log
+docker compose --profile api logs -f api  # follow the API log
 docker compose down                # stop (data is kept)
-docker compose down -v             # stop and delete the database (next up re-creates and re-imports)
+docker compose down -v             # stop and delete the database (next up re-creates the empty schemas)
 docker compose up -d --build       # rebuild after code changes
 ```
 
@@ -42,138 +40,188 @@ If 5433 or 5038 is taken, copy `.env.example` to `.env` and change `DB_PORT` / `
 
 ## Structure
 
+The repository is grouped into five areas:
+
 ```
-src/
-  TrajectoryRetrieval.Api/    ASP.NET Core web API
-  TrajectoryRetrieval.Core/   Domain models and interfaces (no dependencies)
-tests/
-  TrajectoryRetrieval.Tests/  xUnit tests
-python/
-  trajectory_algorithms/      Algorithm-heavy code (similarity, embeddings, ...)
-  scripts/                    One-off scripts (import, data generation, evaluation)
-db/init/                      Database schema, applied when the database is first created
-docker-compose.yml            Local environment: database, data import and API
-legacy/                       Previous group's code and data (see legacy/README.md)
+database/    SQL schemas, database scripts, and shared database snapshots
+models/      TSMini, TrajCL, ConvTraj, map matching, comparison scripts (models/scripts) and results (models/results)
+frontend/    ASP.NET Core API and core domain
+kubernetes/  Kubernetes manifests and server deployment notes
+tests/       .NET and Python test configuration
 ```
 
-Everything other groups are responsible for sits behind an interface in `Core/Abstractions`
+Everything other groups are responsible for sits behind an interface in `frontend/src/TrajectoryRetrieval.Core/Abstractions`
 (`ITrajectorySource`, `IMapMatcher`, `ITrajectorySimilarity`, `ITravelTimeEstimator`).
 We build our own simple implementations first and swap in the other groups' solutions later
 through dependency injection in `Program.cs`. `ITrajectoryRetriever` is our own core logic.
+## Database setup and structure
 
-## Data
+Database initialization installs PostGIS and creates only the `tsmini` and `trajcl` schemas.
+There are no Harbin road-network or travel-time tables in the project database.
 
-The database schema is in [db/init/01_schema.sql](db/init/01_schema.sql).
+### Local database setup
 
-| Table | Content |
+Compose starts PostgreSQL with PostGIS. The `dbdata` named volume persists rows between container restarts; `docker compose down` keeps it, while `docker compose down -v` deletes it. SQL files in `database/db/init/` run only when that volume is first created. They create the PostGIS extension, the shared `data` schema, and the `tsmini` and `trajcl` model schemas, with their tables, indexes, and similarity functions; they do not seed dataset rows.
+If your database volume is older than the shared `data` schema, start from a fresh volume (`docker compose down -v`,
+then `docker compose up -d db`) and restore the team's database dump (see below).
+
+| Connection location | Host | Port | Database | User / password |
+|---|---|---:|---|---|
+| Windows/macOS/Linux host or database client | `localhost` | `5433` | `trajectories` | `str` / `str` |
+| Another Compose service | `db` | `5432` | `trajectories` | `str` / `str` |
+
+The local database inspected on 2026-11-20 is PostgreSQL 17.6 with PostGIS 3.5.3. Default `docker compose up -d` runs the database only. The API and the `tsmini-import` job are optional Compose profiles/one-off services.
+
+### Schema ownership and tables
+
+The `data` schema owns datasets, trajectories and ground truth shared by all models. `tsmini` and `trajcl` own their model-specific embeddings, files and logs; both reference the shared `data` rows.
+
+| Schema | Table | Purpose / key relationships |
+|---|---|---|
+| `data` | `dataset` | Dataset metadata: name, row count, Web Mercator bounds, source. Parent of trajectories and ground-truth sets. |
+| `data` | `trajectory` | One row per `(dataset, idx)`, with point count, train/eval/test/unused split, projected `geom` in EPSG:3857, and generated `geom_wgs84` in EPSG:4326. |
+| `data` | `ground_truth_set` | Measure and normalization maximum per dataset, e.g. Fréchet. Supports multiple measures per dataset. |
+| `data` | `ground_truth` | Full symmetric distance matrices, stored as one `REAL[]` per trajectory row and split. References the measure set and trajectory. |
+| `tsmini` | `embedding` | TSMini vector per `(dataset, model, idx)`; a 128-number `REAL[]` for the current model, referencing `data.trajectory`. |
+| `tsmini` | `file` | Checkpoints/other TSMini artifacts as `BYTEA`, with path and size. |
+| `tsmini` | `training_log` | TSMini training log text, keyed by filename. |
+| `trajcl` | `test_trajectory` | Robustness inputs keyed by dataset, variant, rate, role and index; references `data.dataset`. |
+| `trajcl` | `embedding` | TrajCL vector per `(dataset, model, idx)`; a 256-number `REAL[]` referencing `data.trajectory`. |
+| `trajcl` | `file` | Cell-space data, node2vec cell embeddings, and trained checkpoints as `BYTEA`. |
+| `trajcl` | `training_log` | TrajCL training and pipeline log text, keyed by filename. |
+
+Both schemas expose a `similar(dataset, idx, k, model)` function. It ranks stored vectors by L1 distance and returns rank, trajectory index, L1 distance, and WGS84 geometry. `models/scripts/query_models.py` also calculates exact discrete Fréchet distance in PostGIS and reports top-k overlap and top-candidate reranking recall.
+
+### Current local database contents
+
+The inspected local database contains only the Beijing dataset `beijing_20200`:
+
+| Relation / data | Current contents |
 |---|---|
-| `vertex` | Road network nodes: `node_id`, `longitude`, `latitude`, `geom` (PostGIS point) |
-| `edge` | Road segments: `edge_id`, `start_node`, `end_node`, `geom` (straight line), `length_m` |
-| `edge_travel_time` | Cleaned travel times for days 3–7: one row per `(day, edge_id)`, `seconds[1..288]` per 5-minute slot (`seconds[1]` = 00:00–00:05) |
-| `trajectory`, `trajectory_edge` | Trajectories as ordered edge sequences (empty for now) |
+| `data.dataset` | 1 dataset, 49,934 trajectories |
+| `data.trajectory` | 7,000 train, 1,000 eval, 2,000 test, 39,934 unused |
+| `data.ground_truth_set` / `data.ground_truth` | 1 Fréchet measure; 10,000 rows across train/eval/test |
+| `tsmini.embedding` | 49,934 TSMini vectors, 128 dimensions |
+| `trajcl.embedding` | 49,934 TrajCL vectors, 256 dimensions |
+| `trajcl.test_trajectory` | 120,857 rows across raw, downsampling, and distortion test settings |
+| `tsmini.file` / `trajcl.file` | 1 TSMini artifact; 5 TrajCL artifacts/checkpoints |
+| `tsmini.training_log` / `trajcl.training_log` | 1 TSMini log; 7 TrajCL logs |
 
-Edges 22748–22751 have no travel times in the source data.
+At inspection, PostgreSQL reported a total database size of 887 MB. Counts and size change when models are trained again.
 
-Example: travel time of edge 0 at 08:00 on day 7 (slot = hour × 12 + minute / 5 + 1):
+### Getting the data: restore the database dump
 
-```sql
-SELECT seconds[97] FROM edge_travel_time WHERE day = 7 AND edge_id = 0;
+The team shares everything as one PostgreSQL dump in the team's Google Drive folder: the Beijing trajectories and
+ground truth, TrajCL's test sets and node2vec cell embeddings, all trained models, embeddings and training logs.
+Put the `.dump` and its `.sha256` file in `database/shared/` (ignored by git), then:
+
+```powershell
+docker compose up -d db
+python database/scripts/database_dump.py restore database/shared/beijing_20200_<date>.dump
 ```
 
-### Beijing data for TSMini and TrajCL
+Restore checks the checksum and replaces the contents of the local `trajectories` database. After that, every
+command below runs without any local data files.
 
-The Beijing dataset lives in the shared aSTEP database ([astep-aau/data](https://github.com/astep-aau/data)),
-not in ours. Run it locally next to this repo on port 5434 (5432 is often taken by a native PostgreSQL):
+### Everything runs from the database
+
+TSMini and TrajCL read their inputs from the database and write every result straight back to it; no command reads
+or writes local dataset, checkpoint or log files.
+
+| Command | Reads | Writes |
+|---|---|---|
+| TSMini `train_trajsimi.py --dataset beijing` | `data.*` | model in `tsmini.file`, log in `tsmini.training_log` |
+| TSMini `search.py embed` | `data.trajectory`, model in `tsmini.file` | `tsmini.embedding` |
+| TSMini `search.py query` / `eval` | `data.trajectory`, `tsmini.embedding` | nothing |
+| TrajCL `train_pipeline.py --dataset beijing` | `data.*`, `trajcl.*` | test sets, cell embeddings, models, embeddings and logs in `trajcl.*` |
+
+Run TSMini's scripts from `models/TSMini/` and TrajCL's from `models/TrajCL/`. TrajCL's pipeline skips every step
+whose output is already in the database (see `models/TrajCL/readme.md`). The connection defaults to localhost port
+5433, database `trajectories`, user/password `str`. Override these in PowerShell only if your Docker database uses
+different settings:
+
+```powershell
+$env:PGHOST = "localhost"
+$env:PGPORT = "5433"
+$env:PGUSER = "str"
+$env:PGPASSWORD = "str"
+$env:PGDATABASE = "trajectories"
+```
+
+Building the dataset itself is only needed for a new dataset: `models/TSMini/export_beijing.py` ->
+`models/TSMini/prepare_data.py` -> `docker compose run --rm --build tsmini-import`.
+
+### Sharing your results: make a new dump
+
+After training, create a fresh, checksummed dump and upload both files to the shared folder:
+
+```powershell
+python database/scripts/database_dump.py dump database/shared/beijing_20200_<date>.dump
+```
+
+Model names are fixed (e.g. `exp/snapshots/beijing_20200_TrajCL_best.pt`), so **agree who trains which model**
+before starting, and restore the newest dump before you train, otherwise one person's results replace another's.
+
+### Querying the trained models
+
+Run from PowerShell in the repository root after `docker compose up -d db`. This prints embedding rank, L1 distance, exact route Fréchet distance in metres, whether each match is in the true exact top 10, and top-50 reranking recall. Exact Fréchet is calculated against all Beijing trajectories; the database is only read:
+
+```powershell
+python models/scripts/query_models.py --model tsmini --idx 210
+python models/scripts/query_models.py --model trajcl --idx 210
+```
+
+Replace `210` with a trajectory index from `0` to `49933`. Use `--k 5` to show 5 embedding matches or `--rerank 100` to rerank the nearest 100 embedding candidates. The query is by an existing trajectory index, not a new raw GPS route.
+
+TSMini inputs use `data.dataset`, `data.trajectory`, and `data.ground_truth`. TrajCL's robustness inputs
+use `trajcl.test_trajectory`; cell-space data and model files are stored in `trajcl.file`.
+
+### Comparing the models
+
+Both scripts only read the database and write their output to `models/results/<prefix>/`. Run them from the
+repository root with TrajCL's Python environment (it has numpy, pandas, psycopg and matplotlib):
+
+```powershell
+python models/scripts/compare_models.py --prefix beijing_20200 --nq 100 --query 5   # TSMini vs TrajCL vs exact Fréchet
+python models/scripts/compare_ground_truths.py --prefix beijing_20200               # Fréchet vs Hausdorff vs DTW
+```
+
+`compare_models.py` uses `tsmini.embedding` and `trajcl.embedding` (the full-data models; pick others with
+`--tsmini-model` / `--trajcl-model`) and the test scores in each model's `training_log`. `compare_ground_truths.py`
+compares every measure in `data.ground_truth_set`, so it needs at least two measures imported.
+
+### Training-set size experiment
+
+`run_fraction_experiment.py` in `models/TSMini`, `models/TrajCL` and `models/ConvTraj` trains each model on 20, 40,
+60, 80 and 100% of the 7,000 training trajectories (same eval/test sets), and appends the test scores to
+`models/results/<prefix>/<model>_fraction_experiment.csv`. TSMini and TrajCL read and write the database
+(models as `..._best_frac<pct>.pt` in `<schema>.file`, output in `<schema>.training_log`).
+
+### ConvTraj
+
+[ConvTraj](models/ConvTraj/) (VLDB 2025, CNN-based) trains on the same trajectories, splits and Fréchet ground truth
+as TSMini and TrajCL, and reports the same HR@5/HR@20/R5@20 on the test split. See
+[models/ConvTraj/readme.md](models/ConvTraj/readme.md):
 
 ```bash
-git clone https://github.com/astep-aau/data.git ../astep-data && cd ../astep-data
-cp .env.example .env                  # then set POSTGRES_PORT=5434
-docker compose up -d --build          # downloads ~6 GB and imports it, about 35 min the first time
+cd models/ConvTraj && python train_pipeline.py --dataset beijing
 ```
 
-Add `SHARED_DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5434/data` to this repo's `.env`
-if you use another port. Then build the model inputs (training itself is separate):
-
-```bash
-docker compose run --rm --build beijing-export   # -> TSMini/data/beijing_matching_result.csv (50,000 trajectories)
-cd TSMini && python prepare_rome.py --matching data/beijing_matching_result.csv --prefix beijing_20200
-cd ../TrajCL && python prepare_beijing.py
-```
-
-`export_beijing.py` builds each trajectory from its map-matched `road_points` (edge end nodes), because
-`gps_points` usually only has the start and end point. It keeps trajectories with 20–200 points that lie
-inside central Beijing (116.20–116.55 E, 39.75–40.03 N, the `beijing` area in `TrajCL/config.py`).
-
-### Sharing data and models with the team
-
-Datasets and trained models are too big for git, so they are shared as one zip per dataset in the team's
-Google Drive folder. `scripts/share_data.py` only needs plain Python (no venv):
-
-```bash
-python scripts/share_data.py pack --prefix beijing_20200   # -> shared/beijing_20200_<date>_<name>.zip, upload it
-python scripts/share_data.py list shared/<file>.zip         # who packed it, which models are inside
-python scripts/share_data.py unpack shared/<file>.zip       # files land where TSMini/TrajCL expect them
-docker compose run --rm --build tsmini-import --prefix beijing_20200   # then load into your local database
-docker compose run --rm --build trajcl-import --prefix beijing_20200
-```
-
-Workflow: download the newest zip → unpack → train your part → `pack` → upload. The zip holds the trajectories,
-ground truth, TrajCL's node2vec cell embeddings, all trained models (`.pt`), embeddings and logs, each with a
-checksum. Unpack only adds what you don't have and never overwrites a file that differs from yours (e.g. your own
-newer model) unless you pass `--force`. Model file names are fixed, so **agree who trains which model** before
-starting, otherwise two people's checkpoints of the same model conflict.
-
-### TrajCL (schema `trajcl`)
-
-[db/init/04_trajcl.sql](db/init/04_trajcl.sql): TrajCL's trained models, node2vec cell embeddings, logs and
-per-trajectory embeddings, saved and restored with `docker compose run --rm --build trajcl-import` (see
-[TrajCL/readme.md](TrajCL/readme.md)). TrajCL uses the same trajectories and ground truth as TSMini, so those
-are only in `tsmini`; `trajcl.embedding.idx` is `tsmini.trajectory.idx`.
-
-### TSMini (schema `tsmini`)
-
-Inputs and outputs of [TSMini](TSMini/) on the Rome data, in [db/init/03_tsmini.sql](db/init/03_tsmini.sql).
-They are not in git (too large), so they are imported from the files on the PC that trained the model:
-
-```bash
-docker compose run --rm --build tsmini-import              # imports what is not there yet (~2 min)
-docker compose run --rm --build tsmini-import --replace    # deletes and re-imports everything
-```
-
-It reads `TSMini/data/`, `TSMini/exp/` and the raw `matching_result.csv` from `ROME_MATCHING_DIR`
-(default `../ST2Vec/data/rome/st_traj/st_traj`, change it in `.env`).
-
-| Table | Content |
-|---|---|
-| `rome_raw_trajectory` | Input: the map-matched Rome trajectories from `matching_result.csv` (54,482), as `geom` (WGS84) and `node_ids` |
-| `dataset`, `trajectory` | Input: `data/rome_20200.h5`, the 40,426 trajectories TSMini uses, with `split` (train/eval/test/unused) and `source_traj_id` linking back to the raw trajectory |
-| `ground_truth_set`, `ground_truth` | Input: Fréchet distances TSMini trains on. One row per trajectory in a split, `distances[j + 1]` = metres to row `j` of the same split |
-| `embedding` | Output: the 128-number embedding of every trajectory |
-| `training_log` | Output: `exp/log/*.log` |
-| `file` | Output: the trained model (`exp/snapshots/*.pt`) and plots, as `bytea` |
-
-Top 10 most similar trajectories to trajectory 5 (pgAdmin's Geometry Viewer or DBeaver can show `geom_wgs84` on a map):
-
-```sql
-SELECT * FROM tsmini.similar('rome_20200', 5);
-```
-
-The source CSV files stay in `legacy/` (paths in `src/TrajectoryRetrieval.Api/appsettings.json`
-and `python/trajectory_algorithms/paths.py`).
+`prepare.py` reads its input from the `data` schema. ConvTraj has no schema of its own yet, so its prepared
+input, models and embeddings are local files in `models/ConvTraj/data/` and `models/ConvTraj/exp/` (ignored by git).
 
 ## C#
 
 Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 
 ```bash
-dotnet build
-dotnet test
-dotnet run --project src/TrajectoryRetrieval.Api   # http://localhost:5038/health
+dotnet build frontend/src/TrajectoryRetrieval.Api/TrajectoryRetrieval.Api.csproj -c Release
+dotnet test tests/dotnet/TrajectoryRetrieval.Tests/TrajectoryRetrieval.Tests.csproj -c Release
+dotnet run --project frontend/src/TrajectoryRetrieval.Api   # http://localhost:5038/health
 ```
-You can also instead of `dotnet run --project src/TrajectoryRetrieval.Api` do the following: 
-```bash 
-cd src
-cd TrajectoryRetrieval.Api
+You can also run the API from its project folder:
+```bash
+cd frontend/src/TrajectoryRetrieval.Api
 dotnet run
 ```
 
@@ -183,27 +231,14 @@ When run outside Docker, the API connects to the Docker database on `localhost:5
 
 ## Python
 
-Requires Python 3.10+. Only needed for writing and running scripts yourself; the data import runs in Docker.
-
-macOS / Linux:
-
-```bash
-cd python
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-pytest
-```
-
-Windows (PowerShell):
+TSMini, TrajCL, ConvTraj, and map matching each have their own `requirements.txt`. Create the environment from the project folder whose code you plan to run. For example, for TrajCL:
 
 ```powershell
-cd python
+cd models/TrajCL
 py -m venv .venv
-.venv\Scripts\Activate.ps1          # if blocked: Set-ExecutionPolicy -Scope Process Bypass
+.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest
+python smoke_test.py
 ```
 
-Scripts connect to the Docker database on `localhost:5433` by default
-(override with the `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` environment variables).
+The `tsmini-import` job runs in Docker and does not require installing the model dependencies on the host.

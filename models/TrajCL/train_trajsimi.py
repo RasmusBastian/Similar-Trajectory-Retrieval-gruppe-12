@@ -1,0 +1,61 @@
+import sys
+import logging
+import argparse
+
+from config import Config
+from utils import db, tool_funcs
+from task.trajsimi import TrajSimi
+from model.trajcl import TrajCL
+
+def parse_args():
+    # dont set default value here! -- it will incorrectly overwrite the values in config.py.
+    # config.py is the correct place for default values.
+    parser = argparse.ArgumentParser(description = "TrajCL/train_trajsimi.py")
+    parser.add_argument('--dumpfile_uniqueid', type = str, help = 'see config.py')
+    parser.add_argument('--seed', type = int, help = '')
+    parser.add_argument('--dataset', type = str, help = '')
+    
+    parser.add_argument('--trajsimi_measure_fn_name', type = str, help = '')
+
+    parser.add_argument('--trajsimi_train_frac', type = float, help = 'share of the training trajectories '
+                        'to fine-tune on, e.g. 0.2; eval/test sets and batches per epoch stay the same (default: 1.0)')
+    parser.add_argument('--trajsimi_checkpoint_suffix', type = str, help = 'added to the fine-tuned model file name, '
+                        'e.g. _frac20, so other fine-tuned models are not overwritten')
+
+    args = parser.parse_args()
+    return dict(filter(lambda kv: kv[1] is not None, vars(args).items()))
+
+
+def main():
+    enc_name = Config.trajsimi_encoder_name
+    fn_name = Config.trajsimi_measure_fn_name
+    metrics = tool_funcs.Metrics()
+
+    trajcl = TrajCL()
+    trajcl.load_checkpoint()
+    trajcl.to(Config.device)
+    task = TrajSimi(trajcl)
+    metrics.add(task.train())
+
+    logging.info('[EXPFlag]model={},dataset={},fn={},{}'.format( \
+                enc_name, Config.dataset_prefix, fn_name, str(metrics)))
+    return
+
+
+# nohup python train_trajsimi.py --dataset beijing --trajsimi_measure_fn_name frechet &> result &
+if __name__ == '__main__':
+    Config.update(parse_args())
+
+    logging.basicConfig(level = logging.DEBUG if Config.debug else logging.INFO,
+            format = "[%(filename)s:%(lineno)s %(funcName)s()] -> %(message)s",
+            handlers = [db.LogHandler(tool_funcs.log_file_name()), # saved in trajcl.training_log
+                        logging.StreamHandler()]
+            )
+
+    logging.info('python ' + ' '.join(sys.argv))
+    logging.info('=================================')
+    logging.info(Config.to_str())
+    logging.info('=================================')
+
+    main()
+    
