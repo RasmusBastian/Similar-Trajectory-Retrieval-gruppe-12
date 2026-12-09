@@ -1,3 +1,16 @@
 {
-    "python.terminal.useEnvFile": true
+    "python.terminal.useEnvFile": true,
+    "sqltools.connections": [
+        {
+            "ssh": "Disabled",
+            "previewLimit": 50,
+            "server": "localhost",
+            "port": 5433,
+            "driver": "PostgreSQL",
+            "name": "trajectories",
+            "database": "trajectories",
+            "username": "str",
+            "password": "str"
+        }
+    ]
 }

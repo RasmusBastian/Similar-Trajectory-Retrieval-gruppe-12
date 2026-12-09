@@ -102,14 +102,14 @@ The inspected local database contains only the Beijing dataset `beijing_20200`:
 | `data.ground_truth_set` / `data.ground_truth` | 3 measures (Fréchet, Hausdorff, DTW); 10,000 rows each across train/eval/test |
 | `convtraj.input_row` | 49,934 rows: 7,000 train, 2,000 query, 40,934 base |
 | `convtraj.embedding` | 49,934 ConvTraj vectors (128 dimensions) per measure: `beijing_20200_frechet`, `_hausdorff`, `_dtw` |
-| `convtraj.file` / `convtraj.training_log` | 8 trained models (3 measures + 5 training-set fractions) with metrics and configs; 7 logs (imported with `models/ConvTraj/import_exp.py`) |
-| `tsmini.embedding` | 49,934 TSMini vectors, 128 dimensions |
-| `trajcl.embedding` | 49,934 TrajCL vectors, 256 dimensions |
+| `convtraj.file` / `convtraj.training_log` | 26 files: 8 trained models (3 measures + 5 training-set fractions), each with metrics and config, plus the fraction and measure comparison CSVs; 7 logs (imported with `models/ConvTraj/import_exp.py`) |
+| `tsmini.embedding` | 49,934 TSMini vectors (128 dimensions) per measure: `beijing_20200_trajsimi_TSMini_frechet_best.pt`, `_hausdorff_best.pt`, `_dtw_best.pt` |
+| `trajcl.embedding` | 49,934 TrajCL vectors (256 dimensions) per measure: `beijing_20200_trajsimi_TrajCL_frechet_best.pt`, `_hausdorff_best.pt`, `_dtw_best.pt` |
 | `trajcl.test_trajectory` | 120,857 rows across raw, downsampling, and distortion test settings |
-| `tsmini.file` / `trajcl.file` | 1 TSMini artifact; 5 TrajCL artifacts/checkpoints |
-| `tsmini.training_log` / `trajcl.training_log` | 1 TSMini log; 7 TrajCL logs |
+| `tsmini.file` / `trajcl.file` | 8 TSMini checkpoints (3 measures + 5 Fréchet training-set fractions); 7 TrajCL artifacts (cell space, node2vec cell embeddings, node2vec and pre-trained checkpoints, 3 fine-tuned checkpoints) |
+| `tsmini.training_log` / `trajcl.training_log` | 13 TSMini logs (3 measures + 5 fraction runs, the latter also stored as `fraction_<prefix>_<pct>pct.log`); 9 TrajCL logs |
 
-At inspection, PostgreSQL reported a total database size of 887 MB. Counts and size change when models are trained again.
+At inspection, PostgreSQL reported a total database size of 1609 MB. Counts and size change when models are trained again.
 
 ### Getting the data: restore the database dump
 
