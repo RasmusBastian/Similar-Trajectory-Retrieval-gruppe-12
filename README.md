@@ -49,6 +49,10 @@ web/         Node.js demo UI and tests
 Database initialization installs PostGIS and creates the shared `data` schema and the `tsmini`, `trajcl` and `convtraj` model schemas.
 There are no Harbin road-network or travel-time tables in the project database.
 
+On aSTEP's shared database everything lives in the single `similar_trajectory_retrieval_group12` schema instead
+(one schema per group); see [database/astep/README.md](database/astep/README.md) for the migrations, the export
+script and the table-name mapping.
+
 ### Local database setup
 
 Compose starts PostgreSQL with PostGIS. The `dbdata` named volume persists rows between container restarts; `docker compose down` keeps it, while `docker compose down -v` deletes it. SQL files in `database/db/init/` run only when that volume is first created. They create the PostGIS extension, the shared `data` schema, and the `tsmini`, `trajcl` and `convtraj` model schemas, with their tables, indexes, and similarity functions; they do not seed dataset rows.

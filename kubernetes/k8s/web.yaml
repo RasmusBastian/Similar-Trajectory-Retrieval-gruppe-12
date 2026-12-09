@@ -36,6 +36,10 @@ spec:
               value: dataset-postgres.main.svc.cluster.local
             - name: PGPORT
               value: "5432"
+            # All of this project's tables live in this single schema on aSTEP
+            # (see database/astep/); locally DB_SCHEMA stays unset.
+            - name: DB_SCHEMA
+              value: similar_trajectory_retrieval_group12
             - name: PGDATABASE
               valueFrom:
                 secretKeyRef:

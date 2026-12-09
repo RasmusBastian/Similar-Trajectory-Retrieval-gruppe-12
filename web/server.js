@@ -6,12 +6,25 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import pg from "pg";
 
+// On aSTEP the shared database keeps all of this project's tables in one schema with prefixed
+// table names (see database/astep/). Set DB_SCHEMA=similar_trajectory_retrieval_group12 for that
+// layout; locally DB_SCHEMA stays unset and the docker-compose schemas (data, tsmini, ...) are used.
+const SCHEMA = process.env.DB_SCHEMA ?? "";
+if (SCHEMA && !/^[a-z_][a-z0-9_]*$/.test(SCHEMA)) throw new Error(`Invalid DB_SCHEMA '${SCHEMA}'.`);
+export const TABLES = {
+  dataset: SCHEMA ? `${SCHEMA}.dataset` : "data.dataset",
+  trajectory: SCHEMA ? `${SCHEMA}.trajectory` : "data.trajectory",
+  groundTruthSet: SCHEMA ? `${SCHEMA}.ground_truth_set` : "data.ground_truth_set",
+  groundTruth: SCHEMA ? `${SCHEMA}.ground_truth` : "data.ground_truth",
+  embedding: (model) => (SCHEMA ? `${SCHEMA}.${model}_embedding` : `${model}.embedding`),
+};
+
 // The models and ground-truth measures the UI can show.
 // "implemented: false" = shown in the UI as "coming soon" but cannot be picked yet.
 export const MODELS = [
-  { id: "tsmini", name: "TSMini", implemented: true, table: "tsmini.embedding" },
-  { id: "trajcl", name: "TrajCL", implemented: true, table: "trajcl.embedding" },
-  { id: "convtraj", name: "ConvTraj", implemented: true, table: "convtraj.embedding" },
+  { id: "tsmini", name: "TSMini", implemented: true, table: TABLES.embedding("tsmini") },
+  { id: "trajcl", name: "TrajCL", implemented: true, table: TABLES.embedding("trajcl") },
+  { id: "convtraj", name: "ConvTraj", implemented: true, table: TABLES.embedding("convtraj") },
 ];
 export const MEASURES = [
   { id: "frechet", name: "Fréchet" },
@@ -38,9 +51,9 @@ app.use(express.static(fileURLToPath(new URL("public", import.meta.url))));
 app.get("/api/options", async (req, res) => {
   const datasets = await db.query(`
     SELECT d.name, d.n AS "trajectoryCount",
-           ARRAY(SELECT g.measure FROM data.ground_truth_set g
+           ARRAY(SELECT g.measure FROM ${TABLES.groundTruthSet} g
                  WHERE g.dataset = d.name ORDER BY g.measure) AS measures
-    FROM data.dataset d
+    FROM ${TABLES.dataset} d
     ORDER BY d.name`);
 
   for (const dataset of datasets.rows) {
@@ -79,7 +92,7 @@ app.get("/api/datasets/:dataset/queries", async (req, res) => {
   }
 
   const result = await db.query(`
-    SELECT idx FROM data.ground_truth
+    SELECT idx FROM ${TABLES.groundTruth}
     WHERE dataset = $1 AND measure = $2 AND split = $3
     ORDER BY idx`, [dataset, measure, QUERY_SPLIT]);
 
@@ -151,8 +164,8 @@ app.get("/api/search", async (req, res) => {
   // 1. The query trajectory. It must be in the test split (see QUERY_SPLIT).
   const queryResult = await db.query(`
     SELECT g.split, ST_AsGeoJSON(t.geom_wgs84) AS geojson
-    FROM data.ground_truth g
-    JOIN data.trajectory t ON t.dataset = g.dataset AND t.idx = g.idx
+    FROM ${TABLES.groundTruth} g
+    JOIN ${TABLES.trajectory} t ON t.dataset = g.dataset AND t.idx = g.idx
     WHERE g.dataset = $1 AND g.measure = $2 AND g.idx = $3 AND g.split = $4
     LIMIT 1`, [dataset, measure, query, QUERY_SPLIT]);
   if (queryResult.rowCount === 0) {
@@ -184,7 +197,7 @@ app.get("/api/search", async (req, res) => {
       SELECT embedding FROM ${table}
       WHERE dataset = $1 AND model = $2 AND idx = $3
     ), candidate AS (
-      SELECT idx FROM data.ground_truth
+      SELECT idx FROM ${TABLES.groundTruth}
       WHERE dataset = $1 AND measure = $4 AND split = $5 AND idx <> $3
     ), ranked AS (
       SELECT e.idx,
@@ -197,22 +210,22 @@ app.get("/api/search", async (req, res) => {
       LIMIT $6
     )
     SELECT r.idx, r.distance, ST_AsGeoJSON(t.geom_wgs84) AS geojson
-    FROM ranked r JOIN data.trajectory t ON t.dataset = $1 AND t.idx = r.idx
+    FROM ranked r JOIN ${TABLES.trajectory} t ON t.dataset = $1 AND t.idx = r.idx
     ORDER BY r.distance, r.idx`, [dataset, checkpoint, query, measure, split, k]);
 
   // 4. The true top-k. ground_truth.distances[j + 1] is the true distance in metres from the
   //    query to the trajectory in row j of the same split (see database/db/init/02_data.sql).
   const truthResult = await db.query(`
     WITH q AS (
-      SELECT distances FROM data.ground_truth
+      SELECT distances FROM ${TABLES.groundTruth}
       WHERE dataset = $1 AND measure = $2 AND split = $3 AND idx = $4
     )
     SELECT g.idx, u.distance::float8 AS distance, ST_AsGeoJSON(t.geom_wgs84) AS geojson
     FROM q
     CROSS JOIN LATERAL unnest(q.distances) WITH ORDINALITY AS u(distance, position)
-    JOIN data.ground_truth g
+    JOIN ${TABLES.groundTruth} g
       ON g.dataset = $1 AND g.measure = $2 AND g.split = $3 AND g.row = u.position - 1
-    JOIN data.trajectory t ON t.dataset = $1 AND t.idx = g.idx
+    JOIN ${TABLES.trajectory} t ON t.dataset = $1 AND t.idx = g.idx
     WHERE g.idx <> $4
     ORDER BY u.distance, g.idx
     LIMIT $5`, [dataset, measure, split, query, k]);

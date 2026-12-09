@@ -54,6 +54,13 @@ jobs:
       - name: Load web test fixture
         run: psql -v ON_ERROR_STOP=1 -q -f test/fixture.sql
 
+      # Validates the aSTEP deployment layout: one schema with prefixed tables (database/astep/).
+      - name: Build the aSTEP single-schema layout
+        working-directory: database/astep
+        run: |
+          for f in migrations/similar_trajectory_retrieval_group12/*.sql; do psql -v ON_ERROR_STOP=1 -q -f "$f"; done
+          psql -v ON_ERROR_STOP=1 -q -f staging_data.sql
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -65,6 +72,12 @@ jobs:
 
       - name: Test
         run: npm test
+
+      # Same tests, but the server reads the single aSTEP schema (what k8s/web.yaml deploys with).
+      - name: Test against the aSTEP single-schema layout
+        run: npm test
+        env:
+          DB_SCHEMA: similar_trajectory_retrieval_group12
 
   # TrajCL reads and writes only the project database, so the smoke test runs against the same
   # PostGIS image and schemas as docker-compose.yml (empty; the test adds and removes its own data).
