@@ -18,14 +18,10 @@ This starts PostgreSQL only. It creates an empty database and applies the schema
 |---|---|---|
 | `db` | PostgreSQL 17 + PostGIS | `localhost:5433` (user `str`, password `str`, database `trajectories`) |
 
-Start the API separately when needed: `docker compose --profile api up -d --build api`.
-
 ```bash
-docker compose ps                  # status
-docker compose --profile api logs -f api  # follow the API log
-docker compose down                # stop (data is kept)
-docker compose down -v             # stop and delete the database (next up re-creates the empty schemas)
-docker compose up -d --build       # rebuild after code changes
+docker compose ps          # status
+docker compose down        # stop (data is kept)
+docker compose down -v     # stop and delete the database (next up re-creates the empty schemas)
 ```
 
 Look at the data with any PostgreSQL client (e.g. the VS Code "PostgreSQL" extension, DBeaver or pgAdmin)
@@ -36,24 +32,18 @@ docker compose exec db psql -U str -d trajectories
 ```
 
 The database uses port 5433 rather than 5432 so it does not clash with a locally installed PostgreSQL.
-If 5433 or 5038 is taken, copy `.env.example` to `.env` and change `DB_PORT` / `API_PORT`.
+If 5433 is taken, copy `.env.example` to `.env` and change `DB_PORT`.
 
 ## Structure
 
-The repository is grouped into five areas:
+The repository is grouped into these areas:
 
 ```
 database/    SQL schemas, database scripts, and shared database snapshots
 models/      TSMini, TrajCL, ConvTraj, map matching, comparison scripts (models/scripts) and results (models/results)
-frontend/    ASP.NET Core API and core domain
-kubernetes/  Kubernetes manifests and server deployment notes
-tests/       .NET and Python test configuration
+web/         Node.js demo UI and tests
 ```
 
-Everything other groups are responsible for sits behind an interface in `frontend/src/TrajectoryRetrieval.Core/Abstractions`
-(`ITrajectorySource`, `IMapMatcher`, `ITrajectorySimilarity`, `ITravelTimeEstimator`).
-We build our own simple implementations first and swap in the other groups' solutions later
-through dependency injection in `Program.cs`. `ITrajectoryRetriever` is our own core logic.
 ## Database setup and structure
 
 Database initialization installs PostGIS and creates the shared `data` schema and the `tsmini`, `trajcl` and `convtraj` model schemas.
@@ -75,7 +65,7 @@ Get-Content database/db/init/05_convtraj.sql | docker compose exec -T db psql -U
 | Windows/macOS/Linux host or database client | `localhost` | `5433` | `trajectories` | `str` / `str` |
 | Another Compose service | `db` | `5432` | `trajectories` | `str` / `str` |
 
-The local database inspected on 2026-11-20 is PostgreSQL 17.6 with PostGIS 3.5.3. Default `docker compose up -d` runs the database only. The API and the `tsmini-import` job are optional Compose profiles/one-off services.
+The local database inspected on 2026-11-20 is PostgreSQL 17.6 with PostGIS 3.5.3. Default `docker compose up -d` runs the database only. The `tsmini-import` job is an optional one-off service.
 
 ### Schema ownership and tables
 
@@ -239,25 +229,6 @@ cd models/ConvTraj && python train_pipeline.py --dataset beijing --measure dtw  
 `train.py --dataset` reads the trajectories and ground truth straight from the `data` schema, in the order given by
 `convtraj.input_row`; models, scores, embeddings and logs go to the `convtraj` schema. Only `models/ConvTraj/exp/<run>/`
 is still written locally, as scratch space for upstream's training code (ignored by git).
-
-## C#
-
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download).
-
-```bash
-dotnet build frontend/src/TrajectoryRetrieval.Api/TrajectoryRetrieval.Api.csproj -c Release
-dotnet test tests/dotnet/TrajectoryRetrieval.Tests/TrajectoryRetrieval.Tests.csproj -c Release
-dotnet run --project frontend/src/TrajectoryRetrieval.Api   # http://localhost:5038/health
-```
-You can also run the API from its project folder:
-```bash
-cd frontend/src/TrajectoryRetrieval.Api
-dotnet run
-```
-
-When run outside Docker, the API connects to the Docker database on `localhost:5433`
-(`ConnectionStrings:Default` in `appsettings.json`). Stop the `api` container first
-(`docker compose stop api`) if you want to use port 5038 for `dotnet run`.
 
 ## Python
 

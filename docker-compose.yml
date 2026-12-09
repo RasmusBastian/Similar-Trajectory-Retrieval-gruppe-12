@@ -26,20 +26,6 @@ services:
       timeout: 5s
       retries: 30
 
-  api:
-    profiles: [api]
-    build:
-      context: .
-      dockerfile: frontend/src/TrajectoryRetrieval.Api/Dockerfile
-    environment:
-      ASPNETCORE_ENVIRONMENT: Development
-      ConnectionStrings__Default: "Host=db;Port=5432;Database=trajectories;Username=str;Password=str"
-    ports:
-      - "${API_PORT:-5038}:8080"
-    depends_on:
-      db:
-        condition: service_healthy
-
   # One-off job: loads a new dataset made by models/TSMini/prepare_data.py (TSMini/data/*.h5, *.pkl) into
   # the data schema. Not needed when the team's database dump is restored. Not started by `up`, run with:
   #   docker compose run --rm --build tsmini-import              (add --replace to re-import)

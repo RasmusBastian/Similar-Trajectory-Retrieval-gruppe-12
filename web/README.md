@@ -21,4 +21,4 @@ npm install
 npm start
 ```
 
-Open <http://localhost:3000>. Run the tests with `npm test` (needs the database).
+Open <http://localhost:3000>. Run the tests with `npm test` (needs the restored demo database locally; CI uses a small PostGIS fixture).
