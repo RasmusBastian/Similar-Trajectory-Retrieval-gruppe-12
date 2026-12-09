@@ -34,6 +34,37 @@ body {
 
 #map { flex: 1; }
 
+/* ---------- aSTEP project sidebar (same look as the hub at /webapp) ---------- */
+
+.hub {
+  width: 232px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: 20px 12px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+.hub-top { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; }
+.hub-brand {
+  color: var(--text); text-decoration: none;
+  font: 600 18px/1.2 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: -0.02em;
+}
+.hub-menu { display: none; padding: 6px 12px; font-weight: 500; }
+.hub-label {
+  margin: 28px 10px 8px; color: var(--muted);
+  font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+}
+.hub ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.hub li a {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 6px;
+  color: var(--muted); font-size: 15px; font-weight: 500; text-decoration: none;
+  transition: background 180ms ease, color 180ms ease;
+}
+.hub li a:hover { background: var(--bg); color: var(--text); }
+.hub li a.active { background: #dbeafe; color: var(--accent); }
+.hub .external { font-size: 13px; }
+
 h1 { font-size: 18px; margin: 0; }
 h2 { font-size: 13px; margin: 0 0 6px; }
 .sub { margin: 2px 0 16px; color: var(--muted); }
@@ -101,6 +132,18 @@ button:hover { border-color: var(--accent); }
 
 @media (max-width: 800px) {
   body { flex-direction: column; }
-  .panel { width: 100%; max-height: 55vh; border-right: 0; border-bottom: 1px solid var(--border); }
+  .panel { width: 100%; max-height: calc(55vh - 56px); border-right: 0; border-bottom: 1px solid var(--border); }
   #map { min-height: 45vh; }
+
+  /* The project sidebar becomes a top bar with a drop-down menu, above the map (Leaflet uses up to 1000). */
+  .hub { position: relative; z-index: 2000; width: 100%; overflow: visible; padding: 0; border-right: 0; border-bottom: 1px solid var(--border); }
+  .hub-top { height: 56px; padding: 0 16px; }
+  .hub-menu { display: block; }
+  .hub-list {
+    display: none; position: absolute; left: 0; right: 0; top: 100%;
+    padding: 4px 12px 16px; background: var(--panel);
+    border-bottom: 1px solid var(--border); box-shadow: 0 4px 16px rgb(15 23 42 / 0.08);
+  }
+  .hub.open .hub-list { display: block; }
+  .hub-label { margin-top: 12px; }
 }
