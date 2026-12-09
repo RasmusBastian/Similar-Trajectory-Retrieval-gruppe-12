@@ -15,7 +15,11 @@ const state = {
 
 // ---------- API ----------
 
-/** GET a JSON endpoint; throws an Error with the server's message on failure. */
+/**
+ * GET a JSON endpoint; throws an Error with the server's message on failure.
+ * Paths are relative ("api/...", no leading slash), so they also work when the site is served
+ * under a sub-path such as https://cs-astep02.srv.aau.dk/similar-trajectories/.
+ */
 async function api(path) {
   const response = await fetch(path);
   const body = await response.json().catch(() => ({}));
