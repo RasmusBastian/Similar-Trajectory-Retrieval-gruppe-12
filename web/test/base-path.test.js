@@ -22,7 +22,7 @@ after(async () => {
 });
 
 test("the page and its files are served under the base path", async () => {
-  for (const file of ["/", "/style.css", "/app.js"]) {
+  for (const file of ["/", "/style.css", "/app.js", "/hub.js"]) {
     const response = await fetch(baseUrl + BASE + file);
     assert.equal(response.status, 200, file);
   }
