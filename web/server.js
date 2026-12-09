@@ -238,9 +238,25 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: message });
 });
 
+// On the aSTEP server the site lives under a sub-path (BASE_PATH=/similar-trajectories), and the
+// ingress passes that path on unchanged. withBasePath mounts the app there. Locally BASE_PATH is
+// unset and everything is served from /.
+export function withBasePath(basePath = "") {
+  const base = basePath.replace(/\/+$/, "");
+  if (!base) return app;
+  const server = express();
+  // The page uses relative paths (style.css, api/...), so /similar-trajectories must become
+  // /similar-trajectories/ first, or the browser would look for them at the root of the server.
+  server.use((req, res, next) =>
+    req.path === base ? res.redirect(301, base + "/" + req.originalUrl.slice(base.length)) : next());
+  server.use(base, app);
+  return server;
+}
+
 // Only start listening when this file is run directly (npm start / node server.js),
 // not when the tests import it. The tests start their own server on a free port.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT ?? 3000);
-  app.listen(port, () => console.log(`Demo UI on http://localhost:${port}`));
+  const base = (process.env.BASE_PATH ?? "").replace(/\/+$/, "");
+  withBasePath(base).listen(port, () => console.log(`Demo UI on http://localhost:${port}${base}/`));
 }
