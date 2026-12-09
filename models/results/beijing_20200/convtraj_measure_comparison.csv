@@ -1,0 +1,3 @@
+measure,hr5,hr20,hr20in5,epochs,train_time_s,log
+hausdorff,0.7288,0.79725,0.9889,200,295,exp/log/measure_beijing_20200_hausdorff.log
+dtw,0.709,0.813075,0.9823,200,358,exp/log/measure_beijing_20200_dtw.log

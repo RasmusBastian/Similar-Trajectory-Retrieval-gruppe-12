@@ -1,9 +1,8 @@
-# Builds the code and runs all tests on every push and pull request.
+# Runs the web and model tests on every push and pull request.
 # Make it required for merging into main under Settings → Branches → Branch protection.
 # Kode køres når der pushes til main og pulles fra main
-# C# build and tests bygger hele løsningen (TrajectoryRetrieval.slnx) med .NET 10 og kører xUnit-testene
+# Web tests run against a small PostGIS fixture; the demo app normally uses the restored project database.
 # TrajCL smoke test checks the model pipeline with synthetic data in a PostGIS database.
-# Docker builds the API image after the checks pass.
 
 name: CI
 
@@ -18,30 +17,54 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  dotnet:
-    name: C# build and tests
+  web:
+    name: Demo web tests
     runs-on: ubuntu-latest
+    services:
+      db:
+        image: imresamu/postgis:17-3.5
+        env:
+          POSTGRES_USER: str
+          POSTGRES_PASSWORD: str
+          POSTGRES_DB: trajectories
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U str -d trajectories"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: str
+      PGPASSWORD: str
+      PGDATABASE: trajectories
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-dotnet@v4
+      - name: Create database schemas
+        working-directory: database/db/init
+        run: |
+          for f in *.sql; do psql -v ON_ERROR_STOP=1 -q -f "$f"; done
+
+      - name: Load web test fixture
+        run: psql -v ON_ERROR_STOP=1 -q -f test/fixture.sql
+
+      - uses: actions/setup-node@v4
         with:
-          dotnet-version: "10.0.x"
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
-      - name: Restore API
-        run: dotnet restore frontend/src/TrajectoryRetrieval.Api/TrajectoryRetrieval.Api.csproj
-
-      - name: Restore tests
-        run: dotnet restore tests/dotnet/TrajectoryRetrieval.Tests/TrajectoryRetrieval.Tests.csproj
-
-      - name: Build API
-        run: dotnet build frontend/src/TrajectoryRetrieval.Api/TrajectoryRetrieval.Api.csproj --no-restore -c Release
-
-      - name: Build tests
-        run: dotnet build tests/dotnet/TrajectoryRetrieval.Tests/TrajectoryRetrieval.Tests.csproj --no-restore -c Release
+      - name: Install dependencies
+        run: npm ci
 
       - name: Test
-        run: dotnet test tests/dotnet/TrajectoryRetrieval.Tests/TrajectoryRetrieval.Tests.csproj --no-build -c Release --logger "console;verbosity=normal"
+        run: npm test
 
   # TrajCL reads and writes only the project database, so the smoke test runs against the same
   # PostGIS image and schemas as docker-compose.yml (empty; the test adds and removes its own data).
@@ -57,8 +80,11 @@ jobs:
           POSTGRES_DB: trajectories
         ports:
           - 5432:5432
+        # -h 127.0.0.1: check over TCP. Without it pg_isready uses the Unix socket, which also answers while the
+        # image's temporary first-start server (which installs PostGIS, TCP off) runs, so the job could start
+        # before the real server listens and psql failed with exit code 2.
         options: >-
-          --health-cmd "pg_isready -U str -d trajectories"
+          --health-cmd "pg_isready -h 127.0.0.1 -U str -d trajectories"
           --health-interval 2s
           --health-timeout 5s
           --health-retries 30
@@ -76,7 +102,9 @@ jobs:
 
       - name: Create database schemas
         working-directory: database/db/init
-        run: for f in *.sql; do psql -v ON_ERROR_STOP=1 -q -f "$f"; done
+        run: |
+          for i in $(seq 30); do pg_isready -q && break; sleep 1; done
+          for f in *.sql; do psql -v ON_ERROR_STOP=1 -q -f "$f"; done
 
       - uses: actions/setup-python@v5
         with:
@@ -89,54 +117,3 @@ jobs:
 
       - name: Smoke test
         run: python smoke_test.py
-
-  # Builds the images on every run, but only pushes them to ghcr.io on pushes to main
-  # (i.e. after a merge), and only when the tests above have passed.
-  docker:
-    name: Docker image (${{ matrix.name }})
-    needs: [dotnet, trajcl]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      matrix:
-        include:
-          - name: trajectory-api
-            context: .
-            dockerfile: frontend/src/TrajectoryRetrieval.Api/Dockerfile
-    env:
-      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Log in to ghcr.io
-        if: env.PUSH == 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # Tags: latest + the short commit id, e.g. ghcr.io/rasmusbastian/trajectory-api:ff6aa11
-      - name: Image tags
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
-          tags: |
-            type=raw,value=latest
-            type=sha,prefix=,format=short
-
-      - name: Build (and push on main)
-        uses: docker/build-push-action@v6
-        with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.dockerfile }}
-          push: ${{ env.PUSH == 'true' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

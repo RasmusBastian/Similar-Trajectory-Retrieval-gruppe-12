@@ -11,7 +11,7 @@ import pg from "pg";
 export const MODELS = [
   { id: "tsmini", name: "TSMini", implemented: true, table: "tsmini.embedding" },
   { id: "trajcl", name: "TrajCL", implemented: true, table: "trajcl.embedding" },
-  { id: "convtraj", name: "ConvTraj", implemented: false, table: null },
+  { id: "convtraj", name: "ConvTraj", implemented: true, table: "convtraj.embedding" },
 ];
 export const MEASURES = [
   { id: "frechet", name: "Fréchet" },
@@ -38,9 +38,9 @@ app.use(express.static(fileURLToPath(new URL("public", import.meta.url))));
 app.get("/api/options", async (req, res) => {
   const datasets = await db.query(`
     SELECT d.name, d.n AS "trajectoryCount",
-           ARRAY(SELECT g.measure FROM tsmini.ground_truth_set g
+           ARRAY(SELECT g.measure FROM data.ground_truth_set g
                  WHERE g.dataset = d.name ORDER BY g.measure) AS measures
-    FROM tsmini.dataset d
+    FROM data.dataset d
     ORDER BY d.name`);
 
   for (const dataset of datasets.rows) {
@@ -64,10 +64,13 @@ app.get("/api/options", async (req, res) => {
   });
 });
 
+// Only trajectories from the test split can be used as query: the models were not trained on them,
+// so the comparison with the ground truth is fair. Used by both /queries and /search, so the ids the
+// page offers and the ids the search accepts are always the same.
+export const QUERY_SPLIT = "test";
+
 // GET /api/datasets/beijing_20200/queries?measure=frechet
-// The trajectory ids that can be used as query: those that have ground truth for the measure.
-// We use the test split, i.e. trajectories the models were not trained on. If a dataset has no
-// test split, we fall back to all trajectories with ground truth.
+// The trajectory ids that can be used as query: those in the test split with ground truth for the measure.
 app.get("/api/datasets/:dataset/queries", async (req, res) => {
   const { dataset } = req.params;
   const { measure } = req.query;
@@ -75,12 +78,10 @@ app.get("/api/datasets/:dataset/queries", async (req, res) => {
     return res.status(400).json({ error: `Unknown measure '${measure}'.` });
   }
 
-  const sql = `
-    SELECT idx FROM tsmini.ground_truth
-    WHERE dataset = $1 AND measure = $2 AND ($3::text IS NULL OR split = $3)
-    ORDER BY idx`;
-  let result = await db.query(sql, [dataset, measure, "test"]);
-  if (result.rowCount === 0) result = await db.query(sql, [dataset, measure, null]);
+  const result = await db.query(`
+    SELECT idx FROM data.ground_truth
+    WHERE dataset = $1 AND measure = $2 AND split = $3
+    ORDER BY idx`, [dataset, measure, QUERY_SPLIT]);
 
   res.json({ dataset, measure, ids: result.rows.map((row) => row.idx) });
 });
@@ -147,28 +148,32 @@ app.get("/api/search", async (req, res) => {
   const { dataset, model, measure, query, k } = params;
   const table = MODELS.find((m) => m.id === model).table;
 
-  // 1. The query trajectory and which split (train/eval/test) it is in.
+  // 1. The query trajectory. It must be in the test split (see QUERY_SPLIT).
   const queryResult = await db.query(`
     SELECT g.split, ST_AsGeoJSON(t.geom_wgs84) AS geojson
-    FROM tsmini.ground_truth g
-    JOIN tsmini.trajectory t ON t.dataset = g.dataset AND t.idx = g.idx
-    WHERE g.dataset = $1 AND g.measure = $2 AND g.idx = $3
-    LIMIT 1`, [dataset, measure, query]);
+    FROM data.ground_truth g
+    JOIN data.trajectory t ON t.dataset = g.dataset AND t.idx = g.idx
+    WHERE g.dataset = $1 AND g.measure = $2 AND g.idx = $3 AND g.split = $4
+    LIMIT 1`, [dataset, measure, query, QUERY_SPLIT]);
   if (queryResult.rowCount === 0) {
-    return res.status(404).json({ error: `Trajectory ${query} has no ${measure} ground truth in ${dataset}.` });
+    return res.status(404).json({
+      error: `Trajectory ${query} cannot be used as query: it is not in the ${QUERY_SPLIT} split ` +
+        `with ${measure} ground truth in ${dataset}.`,
+    });
   }
   const { split, geojson } = queryResult.rows[0];
 
-  // 2. Which trained model (checkpoint) to use. Prefer one trained on the chosen measure,
-  //    e.g. beijing_20200_trajsimi_TSMini_frechet_best.pt for frechet.
+  // 2. Which trained model (checkpoint) to use: the one trained on the chosen measure, recognised by
+  //    the measure in its name, e.g. beijing_20200_trajsimi_TSMini_dtw_best.pt or beijing_20200_dtw.
+  //    A model trained on another measure is never used, since it would make the comparison meaningless.
   const checkpointResult = await db.query(`
     SELECT model FROM ${table}
-    WHERE dataset = $1 AND idx = $2
-    ORDER BY model ILIKE '%' || $3 || '%' DESC, model
+    WHERE dataset = $1 AND idx = $2 AND model ILIKE '%' || $3 || '%'
+    ORDER BY model
     LIMIT 1`, [dataset, query, measure]);
   if (checkpointResult.rowCount === 0) {
     const name = MODELS.find((m) => m.id === model).name;
-    return res.status(404).json({ error: `${name} has no embedding for trajectory ${query} in ${dataset}.` });
+    return res.status(404).json({ error: `${name} has no model trained on ${measure} for ${dataset}.` });
   }
   const checkpoint = checkpointResult.rows[0].model;
 
@@ -179,7 +184,7 @@ app.get("/api/search", async (req, res) => {
       SELECT embedding FROM ${table}
       WHERE dataset = $1 AND model = $2 AND idx = $3
     ), candidate AS (
-      SELECT idx FROM tsmini.ground_truth
+      SELECT idx FROM data.ground_truth
       WHERE dataset = $1 AND measure = $4 AND split = $5 AND idx <> $3
     ), ranked AS (
       SELECT e.idx,
@@ -192,22 +197,22 @@ app.get("/api/search", async (req, res) => {
       LIMIT $6
     )
     SELECT r.idx, r.distance, ST_AsGeoJSON(t.geom_wgs84) AS geojson
-    FROM ranked r JOIN tsmini.trajectory t ON t.dataset = $1 AND t.idx = r.idx
+    FROM ranked r JOIN data.trajectory t ON t.dataset = $1 AND t.idx = r.idx
     ORDER BY r.distance, r.idx`, [dataset, checkpoint, query, measure, split, k]);
 
   // 4. The true top-k. ground_truth.distances[j + 1] is the true distance in metres from the
-  //    query to the trajectory in row j of the same split (see db/init/03_tsmini.sql).
+  //    query to the trajectory in row j of the same split (see database/db/init/02_data.sql).
   const truthResult = await db.query(`
     WITH q AS (
-      SELECT distances FROM tsmini.ground_truth
+      SELECT distances FROM data.ground_truth
       WHERE dataset = $1 AND measure = $2 AND split = $3 AND idx = $4
     )
     SELECT g.idx, u.distance::float8 AS distance, ST_AsGeoJSON(t.geom_wgs84) AS geojson
     FROM q
     CROSS JOIN LATERAL unnest(q.distances) WITH ORDINALITY AS u(distance, position)
-    JOIN tsmini.ground_truth g
+    JOIN data.ground_truth g
       ON g.dataset = $1 AND g.measure = $2 AND g.split = $3 AND g.row = u.position - 1
-    JOIN tsmini.trajectory t ON t.dataset = $1 AND t.idx = g.idx
+    JOIN data.trajectory t ON t.dataset = $1 AND t.idx = g.idx
     WHERE g.idx <> $4
     ORDER BY u.distance, g.idx
     LIMIT $5`, [dataset, measure, split, query, k]);
@@ -237,16 +242,5 @@ app.use((err, req, res, next) => {
 // not when the tests import it. The tests start their own server on a free port.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT ?? 3000);
-  // On the aSTEP server the site lives under a sub-path, e.g. BASE_PATH=/similar-trajectories.
-  // Locally BASE_PATH is unset and everything is served from /.
-  const base = (process.env.BASE_PATH ?? "").replace(/\/+$/, "");
-  const server = base ? express() : app;
-  if (base) {
-    // The page uses relative paths (style.css, api/...), so /similar-trajectories must become
-    // /similar-trajectories/ first, or the browser would look for them at the root of the server.
-    server.use((req, res, next) =>
-      req.path === base ? res.redirect(301, base + "/" + req.originalUrl.slice(base.length)) : next());
-    server.use(base, app);
-  }
-  server.listen(port, () => console.log(`Demo UI on http://localhost:${port}${base}/`));
+  app.listen(port, () => console.log(`Demo UI on http://localhost:${port}`));
 }

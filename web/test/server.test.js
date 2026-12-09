@@ -36,12 +36,12 @@ async function get(path) {
 
 // ---------- GET /api/options ----------
 
-test("options lists the three models, with ConvTraj not implemented yet", async () => {
+test("options lists the three models, all implemented", async () => {
   const { status, body } = await get("/api/options");
 
   assert.equal(status, 200);
   assert.deepEqual(body.models.map((m) => m.id), ["tsmini", "trajcl", "convtraj"]);
-  assert.equal(body.models.find((m) => m.id === "convtraj").implemented, false);
+  assert.ok(body.models.every((m) => m.implemented));
 });
 
 test("options has k limits 1-50 with default 10", async () => {
@@ -74,14 +74,14 @@ test("queries returns sorted trajectory ids with Fréchet ground truth", async (
 test("queries only uses the test split", async () => {
   const { body } = await get("/api/datasets/beijing_20200/queries?measure=frechet");
   const { rows } = await db.query(
-    `SELECT count(*)::int AS n FROM tsmini.ground_truth
+    `SELECT count(*)::int AS n FROM data.ground_truth
      WHERE dataset = 'beijing_20200' AND measure = 'frechet' AND split = 'test'`);
 
   assert.equal(body.ids.length, rows[0].n);
 });
 
-test("queries is empty for a measure without ground truth", async () => {
-  const { status, body } = await get("/api/datasets/beijing_20200/queries?measure=dtw");
+test("queries is empty for a dataset without ground truth", async () => {
+  const { status, body } = await get("/api/datasets/no_such_dataset/queries?measure=frechet");
 
   assert.equal(status, 200);
   assert.deepEqual(body.ids, []);
@@ -105,7 +105,6 @@ test("validateSearch explains what is wrong", () => {
 
   assert.match(validateSearch({ ...valid, dataset: "" }), /dataset/);
   assert.match(validateSearch({ ...valid, model: "unknown" }), /Unknown model/);
-  assert.match(validateSearch({ ...valid, model: "convtraj" }), /not available yet/);
   assert.match(validateSearch({ ...valid, measure: "euclid" }), /Unknown measure/);
   assert.match(validateSearch({ ...valid, query: NaN }), /query/);
   assert.match(validateSearch({ ...valid, k: 0 }), /k must be/);
@@ -132,19 +131,22 @@ async function firstQueryId() {
   return body.ids[0];
 }
 
-for (const model of ["tsmini", "trajcl"]) {
-  test(`search with ${model} returns k results from the model and from the ground truth`, async () => {
-    const query = await firstQueryId();
-    const { status, body } = await get(
-      `/api/search?dataset=beijing_20200&model=${model}&measure=frechet&query=${query}&k=5`);
+// One test per model and measure: 3 x 3 = 9 tests
+for (const model of ["tsmini", "trajcl", "convtraj"]) {
+  for (const measure of ["frechet", "hausdorff", "dtw"]) {
+    test(`search with ${model} on ${measure} uses the ${measure}-trained model and returns k results`, async () => {
+      const query = await firstQueryId();
+      const { status, body } = await get(
+        `/api/search?dataset=beijing_20200&model=${model}&measure=${measure}&query=${query}&k=5`);
 
-    assert.equal(status, 200);
-    assert.equal(body.query.idx, query);
-    assert.equal(body.query.split, "test");
-    assert.equal(body.modelTopK.length, 5);
-    assert.equal(body.groundTruthTopK.length, 5);
-    assert.match(body.checkpoint, /frechet/i);
-  });
+      assert.equal(status, 200);
+      assert.equal(body.query.idx, query);
+      assert.equal(body.query.split, "test");
+      assert.equal(body.modelTopK.length, 5);
+      assert.equal(body.groundTruthTopK.length, 5);
+      assert.match(body.checkpoint, new RegExp(measure, "i"), "the model must be trained on the chosen measure");
+    });
+  }
 }
 
 test("search results are ranked 1..k, closest first, and never include the query itself", async () => {
@@ -180,12 +182,27 @@ test("search paths are [lat, lon] points inside Beijing", async () => {
 });
 
 test("search gives 400 for invalid parameters and 404 for a query without ground truth", async () => {
-  const bad = await get("/api/search?dataset=beijing_20200&model=convtraj&measure=frechet&query=1");
+  const bad = await get("/api/search?dataset=beijing_20200&model=unknown&measure=frechet&query=1");
   assert.equal(bad.status, 400);
-  assert.match(bad.body.error, /not available yet/);
+  assert.match(bad.body.error, /Unknown model/);
 
-  // DTW is a known measure (so not 400), but no DTW ground truth has been computed (so 404)
-  const missing = await get("/api/search?dataset=beijing_20200&model=tsmini&measure=dtw&query=0");
+  // Trajectory 0 exists, but is not in the train/eval/test splits, so it has no ground truth (404)
+  const missing = await get("/api/search?dataset=beijing_20200&model=tsmini&measure=frechet&query=0");
   assert.equal(missing.status, 404);
-  assert.match(missing.body.error, /no dtw ground truth/);
+  assert.match(missing.body.error, /not in the test split/);
+});
+
+test("search only accepts queries from the test split, the same ids /queries returns", async () => {
+  // A trajectory from the train split has ground truth, but the models were trained on it
+  const { rows } = await db.query(
+    `SELECT min(idx) AS idx FROM data.ground_truth
+     WHERE dataset = 'beijing_20200' AND measure = 'frechet' AND split = 'train'`);
+  const trainId = rows[0].idx;
+  const { body: queries } = await get("/api/datasets/beijing_20200/queries?measure=frechet");
+  assert.ok(!queries.ids.includes(trainId), "a train trajectory should not be offered as query");
+
+  const { status, body } = await get(
+    `/api/search?dataset=beijing_20200&model=tsmini&measure=frechet&query=${trainId}`);
+  assert.equal(status, 404);
+  assert.match(body.error, /not in the test split/);
 });

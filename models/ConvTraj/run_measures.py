@@ -6,16 +6,17 @@ the same comparison as TSMini (--trajsimi_measure_fn_name) and TrajCL.
     .venv/bin/python run_measures.py --dataset beijing
     .venv/bin/python run_measures.py --dataset beijing --measures dtw
 
-Needs the measure's ground truth in the database (data.ground_truth_set / data.ground_truth) and
-data/<prefix>/ from the normal Frechet run (prepare.py / train_pipeline.py). For every measure:
-  - prepare.py --measure <m> writes data/<prefix>/<m>_train_distance_matrix_result and <m>_test_truth.npy
-    next to the Frechet files (skipped if they exist); the trajectories and their order are unchanged;
-  - train.py runs with the same settings as the Frechet run (200 epochs, last epoch kept, seed 666), only
-    --dist_type differs. Note: for dtw, upstream's code divides the training distances by their maximum once
-    more (mynn/Traj_KNN.py), so the largest training distance becomes exactly 1;
-  - it writes to exp/<prefix>_<m>/, so the Frechet model in exp/<prefix>/ is not touched;
-  - embed.py scores it on the same 2,000 test trajectories with the same hitting_ratio as TSMini and TrajCL.
-Results are appended to exp/measure_comparison_<prefix>.csv; measures already there are skipped.
+Needs the measure's ground truth in the database (data.ground_truth_set / data.ground_truth, see
+../scripts/compute_ground_truth.py) and convtraj.input_row (prepare.py, run here if it is missing). For every measure:
+  - train.py --dataset reads the trajectories and the measure's ground truth from the data schema and runs with the
+    same settings as the Frechet run (200 epochs, last epoch kept, seed 666), only --dist_type differs. Note: for dtw,
+    upstream's code divides the training distances by their maximum once more (mynn/Traj_KNN.py), so the largest
+    training distance becomes exactly 1;
+  - the model goes to convtraj.file exp/<prefix>_<m>/model/<prefix>_<m>, so the Frechet model is not touched;
+  - embed.py scores it on the same 2,000 test trajectories with the same hitting_ratio as TSMini and TrajCL and stores
+    its embeddings in convtraj.embedding as model <prefix>_<m> (the same as train_pipeline.py --measure <m>);
+  - the training output is kept in convtraj.training_log.
+Results are appended to ../results/<prefix>/convtraj_measure_comparison.csv; measures already there are skipped.
 """
 import argparse
 import csv
@@ -24,7 +25,8 @@ import subprocess
 import sys
 import time
 
-from embed import PREFIXES, run as embed_run, train_flag
+from embed import PREFIXES, run_db, run_dir, train_flag
+from tools import db
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIELDS = ['measure', 'hr5', 'hr20', 'hr20in5', 'epochs', 'train_time_s', 'log']
@@ -39,12 +41,11 @@ def main():
     args = ap.parse_args()
 
     prefix = PREFIXES[args.dataset]
-    data_dir = os.path.join(HERE, 'data', prefix)
-    if not os.path.isfile(os.path.join(data_dir, 'meta.json')):
-        sys.exit('missing {}/meta.json: run prepare.py (or train_pipeline.py) for Frechet first'.format(data_dir))
+    if not db.has_input_rows(prefix):
+        subprocess.run([sys.executable, 'prepare.py', '--dataset', args.dataset], cwd=HERE, check=True)
 
-    os.makedirs(os.path.join(HERE, 'exp', 'log'), exist_ok=True)
-    out = os.path.join(HERE, 'exp', 'measure_comparison_{}.csv'.format(prefix))
+    os.makedirs(os.path.join(HERE, '..', 'results', prefix), exist_ok=True)
+    out = os.path.join(HERE, '..', 'results', prefix, 'convtraj_measure_comparison.csv')
     done = set()
     if os.path.isfile(out):
         with open(out) as fh:
@@ -54,32 +55,21 @@ def main():
         if m in done:
             print('{}: already in {}, skipping'.format(m, out))
             continue
-        if not os.path.isfile(os.path.join(data_dir, '{}_train_distance_matrix_result'.format(m))):
-            print('\n=== preparing {} ground truth'.format(m), flush=True)
-            subprocess.run([sys.executable, 'prepare.py', '--dataset', args.dataset, '--measure', m],
-                           cwd=HERE, check=True)
-
-        exp_dir = os.path.join(HERE, 'exp', '{}_{}'.format(prefix, m))
-        log_path = os.path.join(HERE, 'exp', 'log', 'measure_{}_{}.log'.format(prefix, m))
-        cmd = [sys.executable, '-u', 'train.py', '--train_flag', train_flag(prefix, m), '--dist_type', m,
-               '--epoch_num', str(args.epochs), '--test_epoch', str(args.epochs), '--device', args.device,
-               '--root_read_path', data_dir, '--root_write_path', exp_dir]
+        exp_dir = run_dir(prefix, m)
+        log_name = db.log_name('measure', os.path.basename(exp_dir))
+        cmd = [sys.executable, '-u', 'train.py', '--dataset', prefix, '--train_flag', train_flag(prefix, m),
+               '--dist_type', m, '--epoch_num', str(args.epochs), '--test_epoch', str(args.epochs),
+               '--device', args.device, '--root_write_path', exp_dir]
         print('\n=== training on {}  ({})'.format(m, time.strftime('%H:%M:%S')), flush=True)
 
         t0 = time.time()
-        with open(log_path, 'w') as log:
-            proc = subprocess.Popen(cmd, cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            for line in proc.stdout:
-                sys.stdout.write(line)
-                log.write(line)
-            proc.wait()
+        code = db.run_logged(cmd, HERE, log_name)
         train_time = time.time() - t0
-        if proc.returncode != 0:
-            sys.exit('\n{} FAILED (exit code {}), see {}'.format(m, proc.returncode, log_path))
+        if code != 0:
+            sys.exit('\n{} FAILED (exit code {}), see convtraj.training_log {}'.format(m, code, log_name))
 
-        metrics = embed_run(data_dir, exp_dir, prefix, os.path.join(exp_dir, 'embeddings.npz'), measure=m)
-        row = {'measure': m, 'epochs': args.epochs, 'train_time_s': round(train_time),
-               'log': os.path.relpath(log_path, HERE)}
+        metrics = run_db(prefix, exp_dir, m)
+        row = {'measure': m, 'epochs': args.epochs, 'train_time_s': round(train_time), 'log': log_name}
         row.update({k: round(float(v), 6) for k, v in metrics.items()})
 
         new_file = not os.path.isfile(out)

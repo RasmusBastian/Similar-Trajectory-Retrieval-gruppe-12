@@ -4,4 +4,4 @@ torch==2.5.1
 numpy==1.26.4
 scipy==1.13.1       # tools/feature_distance.py
 matplotlib==3.9.2   # imported by tools/grid.py
-psycopg[binary]     # prepare.py reads the trajectories and ground truth from the project database
+psycopg[binary]     # inputs from the data schema, outputs to the convtraj schema (tools/db.py)

@@ -1,3 +1,4 @@
+import os
 import torch
 import argparse
 import pickle
@@ -44,6 +45,8 @@ def get_args():
     parser.add_argument("--root_write_path",                type=str,   default="/mnt/data_hdd1/czh/Neutraj/0_porto_10000", help="root write path")
     parser.add_argument("--root_read_path",                 type=str,   default="/mnt/data_hdd1/czh/Neutraj/0_porto_10000", help="root read path")
     parser.add_argument("--dist_type",                      type=str,   default="dtw", help="distance type")
+    # local change: read the input from the project database instead of --root_read_path (see tools/db.py)
+    parser.add_argument("--dataset",                        type=str,   default="", help="data.dataset name, e.g. beijing_20200")
 
     args = parser.parse_args()
 
@@ -61,14 +64,22 @@ if __name__ == "__main__":
 
     function.setup_seed(args.random_seed)
 
-    train_set, query_set, base_set = function.set_dataset(args.root_read_path)
-
-    traj_list_path         = args.root_read_path + '/traj_list'
-    train_dist_matrix_path = args.root_read_path + '/' + args.dist_type + '_train_distance_matrix_result'
-    test_dist_matrix_path  = args.root_read_path + '/' + args.dist_type + '_test_distance_matrix_result'
     save_model_path        = args.root_write_path + "/model"
+    if args.dataset:
+        # local change: trajectories (convtraj.input_row order) and ground truth straight from the database
+        from tools import db
+        traj_list, train_dist_matrix_path, meta = db.load_inputs(args.dataset, args.dist_type)
+        train_set, query_set, base_set = meta["train_set"], meta["query_set"], meta["base_set"]
+        test_dist_matrix_path  = None
+        args.root_read_path    = "db:" + args.dataset
+    else:
+        train_set, query_set, base_set = function.set_dataset(args.root_read_path)
 
-    traj_list = pickle.load(open(traj_list_path, "rb"))
+        traj_list_path         = args.root_read_path + '/traj_list'
+        train_dist_matrix_path = args.root_read_path + '/' + args.dist_type + '_train_distance_matrix_result'
+        test_dist_matrix_path  = args.root_read_path + '/' + args.dist_type + '_test_distance_matrix_result'
+
+        traj_list = pickle.load(open(traj_list_path, "rb"))
 
 
     print("Time to meshing...")
@@ -144,6 +155,11 @@ if __name__ == "__main__":
         traj_network.extract_feature()
     elif mode == "train-directly":
         traj_network.train()
+        if args.dataset:
+            # local change: keep the trained model in convtraj.file
+            run = os.path.basename(os.path.normpath(args.root_write_path))
+            with open(save_model_path + "/" + args.train_flag, "rb") as f:
+                db.save_bytes(db.model_path(run, args.train_flag), f.read())
         traj_network.extract_feature_from_path(lon_grid_id_list = lon_grid_id_list,
                                                lat_grid_id_list = lat_grid_id_list)
     else:
