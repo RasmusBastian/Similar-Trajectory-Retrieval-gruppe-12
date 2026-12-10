@@ -1,0 +1,9 @@
+model,condition,label,mean_rank,median_rank,hr10,n_queries,mean_query_points,clipped_points
+TrajCL,ref_full_query,"Reference: full query, stored embeddings",,,0.5988,1000,32.567,0
+TrajCL,a_unchanged,a) Uændret,41.825,9.0,0.5044,1000,16.523,0
+TrajCL,b_drop20,b) 20 % punkter fjernet,79.788,15.0,0.4617,1000,13.247,0
+TrajCL,c_drop40,c) 40 % punkter fjernet,190.682,33.0,0.40329999999999994,1000,9.952,0
+TrajCL,d_shift100,d) Punkter flyttet 100 m,4656.641,1171.5,0.1152,1000,16.523,0
+TrajCL,e_shift500,e) Punkter flyttet 500 m,7779.026,2801.5,0.06359999999999999,1000,16.523,0
+TrajCL,d2_translate100,d2) Hele query-halvdelen forskudt 100 m (tillæg),5106.324,1240.0,0.1041,1000,16.523,0
+TrajCL,e2_translate500,e2) Hele query-halvdelen forskudt 500 m (tillæg),7824.067,2752.5,0.0682,1000,16.523,1

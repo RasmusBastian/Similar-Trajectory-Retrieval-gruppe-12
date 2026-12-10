@@ -1,0 +1,9 @@
+model,condition,label,mean_rank,median_rank,hr10,n_queries,mean_query_points,clipped_points
+TSMini,ref_full_query,"Reference: full query, stored embeddings",,,0.8100000000000002,1000,32.567,0
+TSMini,a_unchanged,a) Uændret,3.485,1.0,0.7719000000000001,1000,16.523,0
+TSMini,b_drop20,b) 20 % punkter fjernet,3.421,1.0,0.769,1000,13.247,0
+TSMini,c_drop40,c) 40 % punkter fjernet,39.922,1.0,0.6819000000000001,1000,9.952,0
+TSMini,d_shift100,d) Punkter flyttet 100 m,3.568,1.0,0.7677999999999999,1000,16.523,0
+TSMini,e_shift500,e) Punkter flyttet 500 m,8.234,3.0,0.6964,1000,16.523,0
+TSMini,d2_translate100,d2) Hele query-halvdelen forskudt 100 m (tillæg),3.659,1.0,0.7675,1000,16.523,0
+TSMini,e2_translate500,e2) Hele query-halvdelen forskudt 500 m (tillæg),8.326,3.0,0.6851999999999999,1000,16.523,0

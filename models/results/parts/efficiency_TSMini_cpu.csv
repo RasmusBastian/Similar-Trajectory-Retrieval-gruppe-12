@@ -1,0 +1,16 @@
+model,device,metric,db_size,synthetic,n,mean_ms,std_ms,p95_ms,value,note
+TSMini,cpu,parameters,,,,,,,328480,TSMini encoder
+TSMini,cpu,embedding_dim,,,,,,,128,"float32, 512 bytes per trajectory; distance L1"
+TSMini,cpu,response_time,10000,False,1000,9.596965399105102,7.661541209024363,16.182535211555653,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,embed_time,10000,False,1000,8.439200297463685,7.221598536415147,14.425239991396658,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,search_time,10000,False,1000,1.1577651016414165,0.7702852899776065,1.9161550328135488,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,response_time,49934,False,1000,13.98675330588594,6.6257185308238595,22.23139521665871,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,embed_time,49934,False,1000,8.74912211485207,5.112287648599415,14.104540063999593,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,search_time,49934,False,1000,5.23763119103387,2.457637585481182,8.524034824222323,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,response_time,100000,True,1000,18.885323696769774,7.798671869614148,28.374885092489418,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,embed_time,100000,True,1000,8.357669295277447,4.997223803243114,12.440139707177876,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,search_time,100000,True,1000,10.527654401492327,3.8378988350217433,15.687860106118023,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,response_time,1000000,True,1000,134.75945899728686,44.86552902919569,218.36088469717643,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,embed_time,1000000,True,1000,12.60207620030269,15.758136141590962,22.959374939091486,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,search_time,1000000,True,1000,122.15738279698417,37.550258520153086,182.1709149051457,,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00)"
+TSMini,cpu,embed_all_s,49934,,1,,,,166.70955799985677,"torch 2.1.1+cpu, 4 CPU threads, flush_denormal on (max embedding change 0.0e+00), batch 256"

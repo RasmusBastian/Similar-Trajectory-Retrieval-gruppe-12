@@ -1,0 +1,25 @@
+model,condition,label,mean_rank,median_rank,hr10,n_queries,mean_query_points,clipped_points
+ConvTraj,ref_full_query,"Reference: full query, stored embeddings",,,0.7713000000000001,1000,32.567,0
+ConvTraj,a_unchanged,a) Uændret,2.538,1.0,0.7343,1000,16.523,0
+ConvTraj,b_drop20,b) 20 % punkter fjernet,2.575,1.0,0.7357,1000,13.247,0
+ConvTraj,c_drop40,c) 40 % punkter fjernet,2.941,1.0,0.7183999999999998,1000,9.952,0
+ConvTraj,d_shift100,d) Punkter flyttet 100 m,2.632,1.0,0.7332000000000001,1000,16.523,0
+ConvTraj,e_shift500,e) Punkter flyttet 500 m,5.308,2.0,0.6905,1000,16.523,2
+ConvTraj,d2_translate100,d2) Hele query-halvdelen forskudt 100 m (tillæg),2.711,1.0,0.7285,1000,16.523,0
+ConvTraj,e2_translate500,e2) Hele query-halvdelen forskudt 500 m (tillæg),7.128,3.0,0.6638,1000,16.523,5
+TSMini,ref_full_query,"Reference: full query, stored embeddings",,,0.8100000000000002,1000,32.567,0
+TSMini,a_unchanged,a) Uændret,3.485,1.0,0.7719000000000001,1000,16.523,0
+TSMini,b_drop20,b) 20 % punkter fjernet,3.421,1.0,0.769,1000,13.247,0
+TSMini,c_drop40,c) 40 % punkter fjernet,39.922,1.0,0.6819000000000001,1000,9.952,0
+TSMini,d_shift100,d) Punkter flyttet 100 m,3.568,1.0,0.7677999999999999,1000,16.523,0
+TSMini,e_shift500,e) Punkter flyttet 500 m,8.234,3.0,0.6964,1000,16.523,0
+TSMini,d2_translate100,d2) Hele query-halvdelen forskudt 100 m (tillæg),3.659,1.0,0.7675,1000,16.523,0
+TSMini,e2_translate500,e2) Hele query-halvdelen forskudt 500 m (tillæg),8.326,3.0,0.6851999999999999,1000,16.523,0
+TrajCL,ref_full_query,"Reference: full query, stored embeddings",,,0.5988,1000,32.567,0
+TrajCL,a_unchanged,a) Uændret,41.825,9.0,0.5044,1000,16.523,0
+TrajCL,b_drop20,b) 20 % punkter fjernet,79.788,15.0,0.4617,1000,13.247,0
+TrajCL,c_drop40,c) 40 % punkter fjernet,190.682,33.0,0.40329999999999994,1000,9.952,0
+TrajCL,d_shift100,d) Punkter flyttet 100 m,4656.641,1171.5,0.1152,1000,16.523,0
+TrajCL,e_shift500,e) Punkter flyttet 500 m,7779.026,2801.5,0.06359999999999999,1000,16.523,0
+TrajCL,d2_translate100,d2) Hele query-halvdelen forskudt 100 m (tillæg),5106.324,1240.0,0.1041,1000,16.523,0
+TrajCL,e2_translate500,e2) Hele query-halvdelen forskudt 500 m (tillæg),7824.067,2752.5,0.0682,1000,16.523,1

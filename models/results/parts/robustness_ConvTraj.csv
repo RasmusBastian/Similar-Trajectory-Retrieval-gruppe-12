@@ -1,0 +1,9 @@
+model,condition,label,mean_rank,median_rank,hr10,n_queries,mean_query_points,clipped_points
+ConvTraj,ref_full_query,"Reference: full query, stored embeddings",,,0.7713000000000001,1000,32.567,0
+ConvTraj,a_unchanged,a) Uændret,2.538,1.0,0.7343,1000,16.523,0
+ConvTraj,b_drop20,b) 20 % punkter fjernet,2.575,1.0,0.7357,1000,13.247,0
+ConvTraj,c_drop40,c) 40 % punkter fjernet,2.941,1.0,0.7183999999999998,1000,9.952,0
+ConvTraj,d_shift100,d) Punkter flyttet 100 m,2.632,1.0,0.7332000000000001,1000,16.523,0
+ConvTraj,e_shift500,e) Punkter flyttet 500 m,5.308,2.0,0.6905,1000,16.523,2
+ConvTraj,d2_translate100,d2) Hele query-halvdelen forskudt 100 m (tillæg),2.711,1.0,0.7285,1000,16.523,0
+ConvTraj,e2_translate500,e2) Hele query-halvdelen forskudt 500 m (tillæg),7.128,3.0,0.6638,1000,16.523,5

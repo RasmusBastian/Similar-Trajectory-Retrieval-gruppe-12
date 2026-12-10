@@ -1,0 +1,4 @@
+model,device,model_key,n,max_abs_diff,mean_abs_diff,max_rel_diff,same_nn_first500
+TSMini,cpu,beijing_20200_trajsimi_TSMini_frechet_best.pt,2000,0.07480433583259583,0.0015090644592419267,0.22010374069213867,0.974
+TrajCL,cpu,beijing_20200_trajsimi_TrajCL_frechet_best.pt,2000,1.7881393432617188e-07,5.448493656246001e-09,5.49503340607771e-07,1.0
+ConvTraj,cpu,beijing_20200_frechet,2000,2.8438866138458252e-05,1.5614217545589781e-06,3.760089020943269e-05,0.998

@@ -1,0 +1,2 @@
+model,device,metric,db_size,synthetic,n,mean_ms,std_ms,p95_ms,value,note
+Exact Frechet,cpu,response_time,10000,False,50,9.553209990262985,3.892810684659375,15.556844836100932,,"numba 4 threads, brute force over 10,000, Intel64 Family 6 Model 158 Stepping 9, GenuineIntel"
