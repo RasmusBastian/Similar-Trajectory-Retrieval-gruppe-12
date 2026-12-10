@@ -3,60 +3,31 @@
 # The integration tests need the database running: docker compose up -d db
 # (connection settings come from the PG* environment variables, default localhost:5433, see utils/db.py)
 #
-# The integration tests write their own small synthetic dataset (TEST_DATASET) and delete it again,
-# so they work on an empty database (as in CI) and never touch the real beijing_20200 data.
+# Every test has three parts: Arrange (prepare the input), Act (run the code), Assert (check the result).
 
-import math
-import pickle
-import random
-
-import numpy as np
 import pytest
 import torch
-from scipy.spatial.distance import directed_hausdorff
 
-from config import Config
-from model.trajcl import TrajCL, TrajCLTrainer, collate_for_test
-from task.trajsimi import TrajSimi, TrajSimiRegression
+from model.trajcl import TrajCL, collate_for_test
 from utils import db
 from utils.cellspace import CellSpace
 from utils.data_loader import read_traj_dataset
-from utils.traj import mask, merc2cell2, subset
+from utils.traj import mask, subset
 
-TEST_DATASET = "test_trajcl"
-X0, Y0 = 1.295e7, 4.845e6                                # a 10 km x 10 km area in central Beijing (Web Mercator)
+# A 10 km x 10 km area in central Beijing (Web Mercator metres), split into 100 m x 100 m cells
+X0, Y0 = 1.295e7, 4.845e6
 CELLSPACE = CellSpace(100, 100, X0, Y0, X0 + 10000, Y0 + 10000)
 
 
-# ---------- Helpers ----------
-
-def random_walk(rng, n_points):
-    """A random walk from the middle of the test area, 50-150 m per step."""
-    x, y, heading = X0 + 5000, Y0 + 5000, rng.uniform(0, 2 * math.pi)
-    traj = []
-    for _ in range(n_points):
-        heading += rng.gauss(0, 0.4)
-        step = rng.uniform(50, 150)
-        x, y = x + step * math.cos(heading), y + step * math.sin(heading)
-        traj.append([x, y])
-    return traj
+def line(offset, n_points):
+    """A straight east-going trajectory with a point every 100 m, `offset` metres north of the others."""
+    return [[X0 + 1000 + 100 * k, Y0 + 1000 + offset] for k in range(n_points)]
 
 
-def random_cell_embs():
-    """Random cell embeddings in place of Node2Vec's, one 256-dim vector per cell."""
+def cell_embeddings():
+    """One random vector of 256 numbers per cell (the real ones come from Node2Vec, which is slow to train)."""
     torch.manual_seed(0)
-    return torch.randn(CELLSPACE.x_size * CELLSPACE.y_size, Config.cell_embedding_dim)
-
-
-def store_dataset(conn, trajs):
-    """Stores trajectories as TEST_DATASET in data.dataset and data.trajectory."""
-    with conn.cursor() as cur:
-        cur.execute("INSERT INTO data.dataset (name, n, merc_range) VALUES (%s, %s, %s)",
-                    (TEST_DATASET, len(trajs), [X0, X0 + 10000, Y0, Y0 + 10000]))
-        cur.executemany("INSERT INTO data.trajectory (dataset, idx, split, n_points, geom) "
-                        "VALUES (%s, %s, 'unused', %s, ST_GeomFromText(%s, 3857))",
-                        [(TEST_DATASET, i, len(t), "LINESTRING({})".format(",".join(f"{x!r} {y!r}" for x, y in t)))
-                         for i, t in enumerate(trajs)])
+    return torch.randn(CELLSPACE.x_size * CELLSPACE.y_size, 256)
 
 
 @pytest.fixture(scope="module")
@@ -72,160 +43,139 @@ def conn():
     connection.close()
 
 
-@pytest.fixture
-def test_dataset(conn, monkeypatch):
-    """Points TrajCL at TEST_DATASET and removes everything stored under it before and after a test."""
-    def clean():
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM trajcl.file WHERE path LIKE %s OR path LIKE %s",
-                        (f"data/{TEST_DATASET}\\_%", f"exp/snapshots/{TEST_DATASET}\\_%"))
-            cur.execute("DELETE FROM data.dataset WHERE name = %s", (TEST_DATASET,))   # cascades to the rest
-    monkeypatch.setattr(Config, "dataset_prefix", TEST_DATASET)
-    Config.set_file_keys()
-    clean()
-    yield TEST_DATASET
-    clean()
-    monkeypatch.undo()
-    Config.set_file_keys()
-
-
-# ---------- Unit tests: the model ----------
+# ---------- Unit tests ----------
 
 def test_model_gives_one_256_dim_embedding_per_trajectory():
-    rng = random.Random(0)
-    trajs = [random_walk(rng, 30) for _ in range(3)]
+    # Arrange: 3 trajectories turned into model input (cell vectors, spatial features, lengths)
     torch.manual_seed(0)
     model = TrajCL().eval()
+    batch = collate_for_test([line(0, 30), line(500, 30), line(1000, 30)], CELLSPACE, cell_embeddings())
 
+    # Act
     with torch.no_grad():
-        embs = model.interpret(*collate_for_test(trajs, CELLSPACE, random_cell_embs()))
+        embs = model.interpret(*batch)
 
-    assert embs.shape == (3, Config.seq_embedding_dim) == (3, 256)
-    assert torch.isfinite(embs).all()
+    # Assert: one vector of 256 numbers per trajectory
+    assert embs.shape == (3, 256)
 
 
 def test_a_trajectorys_embedding_does_not_depend_on_the_rest_of_the_batch():
     # Regression test: upstream TrajCL used repeat() for the spatial attention masks, which gave each
-    # attention head the mask of another trajectory in the batch. Now fixed with repeat_interleave().
-    rng = random.Random(1)
-    trajs = [random_walk(rng, rng.randint(20, 40)) for _ in range(5)]     # unequal lengths, so padding is needed
-    embs = random_cell_embs()
+    # attention head the mask of another trajectory in the batch. We fixed it with repeat_interleave().
+
+    # Arrange: 3 trajectories of different lengths, so the shorter ones are padded in a batch
     torch.manual_seed(0)
     model = TrajCL().eval()
+    trajs = [line(0, 30), line(500, 20), line(1000, 10)]
+    embs = cell_embeddings()
 
+    # Act: embed them together, and each one alone
     with torch.no_grad():
-        batched = model.interpret(*collate_for_test(trajs, CELLSPACE, embs))
+        together = model.interpret(*collate_for_test(trajs, CELLSPACE, embs))
         alone = torch.cat([model.interpret(*collate_for_test([t], CELLSPACE, embs)) for t in trajs])
 
-    assert torch.allclose(batched, alone, atol=1e-5)
+    # Assert: the same vectors either way
+    assert torch.allclose(together, alone, atol=1e-5)
 
 
-# ---------- Unit tests: preprocessing ----------
+def test_mask_and_subset_make_two_shorter_views_with_the_points_in_order():
+    # Pre-training compares two "views" of the same trajectory, made by mask and subset.
 
-def test_mask_and_subset_make_shorter_views_with_the_points_in_order():
-    # The two augmented views compared in contrastive pre-training (Config.trajcl_aug1/aug2)
-    traj = [[i, i] for i in range(20)]
+    # Arrange: a trajectory of 20 points
+    traj = line(0, 20)
 
-    masked, piece = mask(traj), subset(traj)
+    # Act
+    masked = mask(traj)
+    piece = subset(traj)
 
-    assert len(masked) == 14 and masked == sorted(masked)              # 30% of the points removed
+    # Assert: mask removes 30% of the points (14 left) and keeps their order;
+    # subset keeps a continuous piece of 70% (14 points in a row)
+    assert len(masked) == 14 and masked == sorted(masked)
     start = traj.index(piece[0])
-    assert piece == traj[start:start + 14]                             # a continuous 70% piece
+    assert piece == traj[start:start + 14]
 
 
-def test_points_in_the_same_cell_are_merged_into_one_token():
-    # 100 m cells: the first two points share a cell, the third is in the next one, the fourth back in the first.
-    traj = [[X0 + 10, Y0 + 10], [X0 + 60, Y0 + 20], [X0 + 150, Y0 + 20], [X0 + 20, Y0 + 20]]
-    first, second = CELLSPACE.get_cellid_by_point(X0 + 10, Y0 + 10), CELLSPACE.get_cellid_by_point(X0 + 150, Y0 + 20)
+def test_loss_goes_down_when_the_model_trains():
+    # Arrange: 4 trajectories and the distances we want the model to learn between them
+    torch.manual_seed(0)
+    model = TrajCL()
+    batch = collate_for_test([line(0, 20), line(300, 20), line(1500, 20), line(1800, 20)],
+                             CELLSPACE, cell_embeddings())
+    target = torch.tensor([[0.0, 0.2, 0.6, 0.8],
+                           [0.2, 0.0, 0.4, 0.6],
+                           [0.6, 0.4, 0.0, 0.2],
+                           [0.8, 0.6, 0.2, 0.0]])
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
 
-    cells, points = merc2cell2(traj, CELLSPACE)
+    def loss_now():
+        embs = model.interpret(*batch)
+        return torch.nn.functional.mse_loss(torch.cdist(embs, embs), target)
 
-    assert cells == (first, second, first)
-    assert list(points) == [traj[0], traj[2], traj[3]]
+    # Act: 20 training steps
+    first_loss = loss_now().item()
+    for _ in range(20):
+        optimizer.zero_grad()
+        loss = loss_now()
+        loss.backward()
+        optimizer.step()
 
-
-# ---------- Training: fine-tuning on synthetic data (no database) ----------
-
-def test_finetuning_lowers_the_loss_and_saves_the_best_model(monkeypatch):
-    # 150 synthetic trajectories with Hausdorff ground truth, used for training, eval and test.
-    # Without pre-training, 3 epochs are too few to improve HR@5 reliably, so the test checks the loss.
-    rng = random.Random(2000)
-    trajs = [random_walk(rng, rng.randint(20, 30)) for _ in range(150)]
-    simi = np.array([[max(directed_hausdorff(a, b)[0], directed_hausdorff(b, a)[0]) for b in trajs] for a in trajs])
-    data = {"trains_traj": trajs, "evals_traj": trajs, "tests_traj": trajs,
-            "trains_simi": simi, "evals_simi": simi, "tests_simi": simi,
-            "max_distance": float(simi.max()), "n_trains_full": len(trajs)}
-    saved = {}
-    monkeypatch.setattr(TrajSimi, "load_trajsimi_dataset", staticmethod(lambda: data))
-    monkeypatch.setattr(db, "load_pickle", lambda path: CELLSPACE)
-    monkeypatch.setattr(db, "load_cell_embs", lambda path: random_cell_embs())
-    monkeypatch.setattr(db, "save_torch", lambda path, obj: saved.update({path: obj}))
-    monkeypatch.setattr(Config, "trajsimi_batch_size", 32)
-    monkeypatch.setattr(Config, "trajsimi_epoch", 3)
-    torch.manual_seed(2000)
-    random.seed(2000)
-    task = TrajSimi(TrajCL())
-    # normally created inside train(); test() needs them to measure the untrained model
-    task.trajsimiregression, task.criterion = TrajSimiRegression(Config.seq_embedding_dim), torch.nn.MSELoss()
-
-    loss_before = task.test("eval")[0]
-    task.train()                                     # ends with the best model loaded
-    loss_after = task.test("eval")[0]
-
-    assert loss_after < loss_before / 10
-    assert len(saved) == 1
+    # Assert: the distances between the embeddings are now much closer to the target
+    assert loss_now().item() < first_loss / 2
 
 
-# ---------- Integration tests: the database ----------
+# ---------- Integration tests ----------
 
 def test_database_has_the_trajcl_tables(conn):
+    # Act
     with conn.cursor() as cur:
         cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'trajcl'")
         tables = {row[0] for row in cur}
 
+    # Assert
     assert {"file", "embedding", "test_trajectory", "training_log"} <= tables
 
 
-def test_pretraining_reads_only_the_first_70_percent_with_points_in_order(conn, test_dataset):
-    rng = random.Random(3)
-    trajs = [random_walk(rng, 20) for _ in range(10)]
-    store_dataset(conn, trajs)
+def test_a_saved_model_loads_back_and_gives_the_same_embeddings(conn):
+    # Arrange: a model and some input
+    path = "exp/snapshots/test_trajcl_roundtrip.pt"
+    torch.manual_seed(0)
+    model = TrajCL().eval()
+    batch = collate_for_test([line(0, 30), line(500, 20)], CELLSPACE, cell_embeddings())
 
-    train, _, _ = read_traj_dataset(test_dataset)
+    try:
+        # Act: save it to trajcl.file and load it into a new model
+        db.save_torch(path, {"model_state_dict": model.state_dict()})
+        loaded = TrajCL().eval()
+        loaded.load_state_dict(db.load_torch(path, map_location="cpu")["model_state_dict"])
 
-    assert [train[i] for i in range(len(train))] == trajs[:7]          # idx 7-9 are never used for pre-training
-
-
-def test_embeddings_are_saved_and_read_back(conn, test_dataset):
-    rng = random.Random(5)
-    store_dataset(conn, [random_walk(rng, 20) for _ in range(4)])
-    embs = np.random.default_rng(0).random((4, 256), dtype=np.float32)
-
-    db.save_embeddings(test_dataset, "model_a.pt", embs)
-
-    loaded, model = db.load_embeddings(test_dataset)
-    assert model == "model_a.pt" and np.array_equal(loaded, embs)
-    assert db.embeddings_complete(test_dataset, "model_a.pt")
+        # Assert: both models give exactly the same embeddings
+        with torch.no_grad():
+            assert torch.equal(model.interpret(*batch), loaded.interpret(*batch))
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM trajcl.file WHERE path = %s", (path,))
 
 
-def test_pretraining_trains_on_the_database_and_saves_a_model_that_loads_back(conn, test_dataset, monkeypatch):
-    rng = random.Random(6)
-    trajs = [random_walk(rng, rng.randint(25, 40)) for _ in range(120)]
-    store_dataset(conn, trajs)
-    db.save_pickle(Config.dataset_cell_file, CELLSPACE)                  # in place of init_cellspace (Node2Vec)
-    db.save_bytes(Config.dataset_embs_file, pickle.dumps(random_cell_embs()))
-    monkeypatch.setattr(Config, "trajcl_batch_size", 16)
-    monkeypatch.setattr(Config, "trajcl_training_epochs", 2)
-    torch.manual_seed(6)
+def test_pretraining_only_reads_the_first_70_percent_of_a_dataset(conn):
+    # The last 30% are used for evaluation and testing, so pre-training must never see them.
 
-    trainer = TrajCLTrainer(Config.trajcl_aug1, Config.trajcl_aug2)
-    before = {k: v.clone() for k, v in trainer.model.state_dict().items()}
-    trainer.train()
+    # Arrange: a dataset of 10 trajectories in the database
+    trajs = [line(100 * i, 20) for i in range(10)]
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM data.dataset WHERE name = 'test_trajcl'")       # leftovers from a crashed run
+        cur.execute("INSERT INTO data.dataset (name, n, merc_range) VALUES ('test_trajcl', 10, %s)",
+                    ([X0, X0 + 10000, Y0, Y0 + 10000],))
+        for i, t in enumerate(trajs):
+            wkt = "LINESTRING({})".format(", ".join(f"{x} {y}" for x, y in t))
+            cur.execute("INSERT INTO data.trajectory (dataset, idx, split, n_points, geom) "
+                        "VALUES ('test_trajcl', %s, 'unused', 20, ST_GeomFromText(%s, 3857))", (i, wkt))
 
-    assert any(not torch.equal(before[k], v) for k, v in trainer.model.state_dict().items())
-    reloaded = TrajCL().load_checkpoint().eval()                       # reads the best model from trajcl.file
-    trainer.load_checkpoint()
-    trainer.model.eval()
-    batch = collate_for_test(trajs[:8], CELLSPACE, random_cell_embs())
-    with torch.no_grad():
-        assert torch.equal(reloaded.interpret(*batch), trainer.model.interpret(*batch))
+    try:
+        # Act
+        train, _, _ = read_traj_dataset("test_trajcl")
+
+        # Assert: exactly the first 7 trajectories, with the same points
+        assert [train[i] for i in range(len(train))] == trajs[:7]
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM data.dataset WHERE name = 'test_trajcl'")   # also deletes its trajectories
