@@ -188,3 +188,25 @@ def test_input_rows_put_train_first_then_query_then_base(conn):
     finally:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM data.dataset WHERE name = 'test_convtraj'")  # also deletes its rows
+
+
+def test_sql_search_measures_straight_line_l2_distance_not_l1(conn):
+    # Arrange: the query at (0,0), trajectory 1 at (3,0), trajectory 2 at (2,2)
+    #   L1 (sum of the differences): 1 -> 3,  2 -> 2 + 2 = 4      so L1 would pick 1 first
+    #   L2 (straight line):          1 -> 3,  2 -> sqrt(8) = 2.83  so L2 picks 2 first
+    conn.execute("INSERT INTO data.dataset (name, n, merc_range) VALUES ('test_search', 3, '{0,1,0,1}')")
+    try:
+        for idx, vector in enumerate([[0, 0], [3, 0], [2, 2]]):
+            conn.execute("""INSERT INTO data.trajectory (dataset, idx, split, n_points, geom)
+                            VALUES ('test_search', %s, 'test', 2, ST_GeomFromText('LINESTRING(0 0, 1 1)', 3857))""",
+                         (idx,))
+            conn.execute("INSERT INTO convtraj.embedding (dataset, model, idx, embedding) VALUES ('test_search', 'm', %s, %s)",
+                         (idx, vector))
+
+        # Act
+        rows = conn.execute("SELECT idx FROM convtraj.similar('test_search', 0, 2)").fetchall()
+
+        # Assert: ConvTraj is trained with L2 distances, so its search uses L2 too
+        assert [row[0] for row in rows] == [2, 1]
+    finally:
+        conn.execute("DELETE FROM data.dataset WHERE name = 'test_search'")

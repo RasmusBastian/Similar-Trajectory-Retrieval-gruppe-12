@@ -152,3 +152,23 @@ def test_loading_a_dataset_that_is_not_imported_gives_a_clear_error(conn):
     # Act + Assert: the error names the missing dataset instead of failing somewhere later
     with pytest.raises(RuntimeError, match="no_such_dataset"):
         read_trajsimi_traj_dataset("data/no_such_dataset")
+
+
+def test_sql_search_returns_the_nearest_embeddings_without_the_query(conn):
+    # Arrange: 4 trajectories with one-number embeddings at 0, 1, 5 and 2
+    conn.execute("INSERT INTO data.dataset (name, n, merc_range) VALUES ('test_search', 4, '{0,1,0,1}')")
+    try:
+        for idx, value in enumerate([0, 1, 5, 2]):
+            conn.execute("""INSERT INTO data.trajectory (dataset, idx, split, n_points, geom)
+                            VALUES ('test_search', %s, 'test', 2, ST_GeomFromText('LINESTRING(0 0, 1 1)', 3857))""",
+                         (idx,))
+            conn.execute("INSERT INTO tsmini.embedding (dataset, model, idx, embedding) VALUES ('test_search', 'm', %s, %s)",
+                         (idx, [value]))
+
+        # Act: the 2 most similar trajectories to trajectory 0
+        rows = conn.execute("SELECT idx FROM tsmini.similar('test_search', 0, 2)").fetchall()
+
+        # Assert: trajectory 1 (distance 1) then trajectory 3 (distance 2); 0 itself is left out
+        assert [row[0] for row in rows] == [1, 3]
+    finally:
+        conn.execute("DELETE FROM data.dataset WHERE name = 'test_search'")
