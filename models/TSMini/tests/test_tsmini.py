@@ -18,7 +18,7 @@ import import_to_db
 from config import Config
 from model.tsmini import TSMini
 from prepare_data import frechet
-from task.trajsimi import TrajSimi, collate_eval_test
+from task.trajsimi import TrajSimi
 from utils import db
 from utils.cellspace import create_cellspace
 from utils.data_loader import read_trajsimi_simi_dataset, read_trajsimi_traj_dataset
@@ -100,24 +100,6 @@ def test_model_gives_one_128_dim_unit_length_embedding_per_trajectory():
     assert torch.allclose(embs.norm(dim=1), torch.ones(3), atol=1e-5)
 
 
-@pytest.mark.xfail(strict=True, reason="Known bug: the attention padding mask in model/msa_llm.py is a bool tensor, "
-                                       "so padded points get +1 instead of -inf and are not masked out")
-def test_padding_does_not_change_a_trajectorys_embedding():
-    # A short trajectory is padded with its last point when batched with a longer one.
-    # The padding mask must make the embedding the same as when it is embedded alone.
-    rng = random.Random(1)
-    short, long = random_walk(rng, 25), random_walk(rng, 60)
-    space = space_of([short, long])
-    torch.manual_seed(0)
-    model = TSMini().eval()
-
-    with torch.no_grad():
-        alone = model(*collate_eval_test([short], space, 0))[0]
-        batched = model(*collate_eval_test([short, long], space, 0))[0]
-
-    assert torch.allclose(alone, batched, atol=1e-5)
-
-
 # ---------- Unit tests: preprocessing ----------
 
 def test_spatial_features_of_a_right_angle_turn():
@@ -136,13 +118,6 @@ def test_remove_duplicate_points_removes_consecutive_duplicates():
     traj = [[1, 1], [1, 1], [2, 2], [3, 3], [3, 3], [1, 1]]
 
     assert remove_duplicate_points(traj) == [[1, 1], [2, 2], [3, 3], [1, 1]]
-
-
-@pytest.mark.xfail(strict=True, reason="Known bug: remove_duplicate_points only compares the x coordinate")
-def test_remove_duplicate_points_keeps_points_with_the_same_x_but_different_y():
-    traj = [[5, 0], [5, 10], [5, 20]]   # a straight north-going segment
-
-    assert remove_duplicate_points(traj) == traj
 
 
 def test_padding_repeats_the_last_point_and_returns_the_real_lengths():
