@@ -2,15 +2,13 @@
 
 | File | What it runs | Address (AAU VPN) |
 |---|---|---|
-| `api.yaml` | Our C# API (`ghcr.io/rasmusbastian/trajectory-api`): Deployment, Service and Ingress | <http://api.project-5-str.cs-astep02.srv.aau.dk/health> |
 | `elessar/` | The previous group's Elessar (`sebylizz/p5-elessar`) | <http://project-5-str.cs-astep02.srv.aau.dk/docs> |
 
-The host names are not in DNS yet. Until they are, add them to your hosts file
+The host name is not in DNS yet. Until it is, add it to your hosts file
 (`C:\Windows\System32\drivers\etc\hosts` on Windows, `/etc/hosts` on macOS/Linux; needs admin rights):
 
 ```
 192.38.60.66  project-5-str.cs-astep02.srv.aau.dk
-192.38.60.66  api.project-5-str.cs-astep02.srv.aau.dk
 ```
 
 ## Applying changes (on the server)
@@ -28,6 +26,5 @@ Useful commands:
 
 ```bash
 sudo k3s kubectl get pods,svc,ingress -n project-5-str
-sudo k3s kubectl logs -n project-5-str deploy/trajectory-api
-sudo k3s kubectl rollout restart -n project-5-str deploy/trajectory-api   # pull the newest :latest image
+sudo k3s kubectl logs -n project-5-str deploy/<name>
 ```
