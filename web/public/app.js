@@ -15,7 +15,11 @@ const state = {
 
 // ---------- API ----------
 
-/** GET a JSON endpoint; throws an Error with the server's message on failure. */
+/**
+ * GET a JSON endpoint; throws an Error with the server's message on failure.
+ * Paths are relative ("api/...", no leading slash), so they also work when the site is served
+ * under a sub-path such as https://cs-astep02.srv.aau.dk/similar-trajectories/.
+ */
 async function api(path) {
   const response = await fetch(path);
   const body = await response.json().catch(() => ({}));
@@ -190,7 +194,7 @@ async function loadQueryIds() {
   state.queryIds = [];
   $("query-hint").textContent = "";
   if (!dataset || !measure) return;
-  const { ids } = await api(`/api/datasets/${encodeURIComponent(dataset)}/queries?measure=${encodeURIComponent(measure)}`);
+  const { ids } = await api(`api/datasets/${encodeURIComponent(dataset)}/queries?measure=${encodeURIComponent(measure)}`);
   state.queryIds = ids;
   $("query-hint").textContent = ids.length
     ? `${ids.length} trajectories can be used as query (ids ${ids[0]}–${ids[ids.length - 1]}).`
@@ -217,7 +221,7 @@ async function search(event) {
   setStatus("Searching…");
   try {
     const started = performance.now();
-    const result = await api(`/api/search?${params}`);
+    const result = await api(`api/search?${params}`);
     renderResult(result);
     setStatus(`Done in ${Math.round(performance.now() - started)} ms.`);
   } catch (error) {
@@ -230,7 +234,7 @@ async function search(event) {
 async function init() {
   setStatus("Loading…");
   try {
-    state.options = await api("/api/options");
+    state.options = await api("api/options");
   } catch (error) {
     setStatus(`Could not reach the API: ${error.message}`, true);
     return;

@@ -1,5 +1,6 @@
-# Runs the Python tests of the three models on every pull request and every push to main.
+# Runs the web and model tests on every pull request and every push to main.
 # Make it required for merging into main under Settings → Branches → Branch protection.
+# Web tests run against a small PostGIS fixture; the demo app normally uses the restored project database.
 # Python tests run the pytest tests of TSMini, TrajCL and ConvTraj (and TrajCL's smoke test) against a PostGIS database.
 
 name: CI
@@ -15,6 +16,68 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  web:
+    name: Demo web tests
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: imresamu/postgis:17-3.5
+        env:
+          POSTGRES_USER: str
+          POSTGRES_PASSWORD: str
+          POSTGRES_DB: trajectories
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U str -d trajectories"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: str
+      PGPASSWORD: str
+      PGDATABASE: trajectories
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create database schemas
+        working-directory: database/db/init
+        run: |
+          for f in *.sql; do psql -v ON_ERROR_STOP=1 -q -f "$f"; done
+
+      - name: Load web test fixture
+        run: psql -v ON_ERROR_STOP=1 -q -f test/fixture.sql
+
+      # Validates the aSTEP deployment layout: one schema with prefixed tables (database/astep/).
+      - name: Build the aSTEP single-schema layout
+        working-directory: database/astep
+        run: |
+          for f in migrations/similar_trajectory_retrieval_group12/*.sql; do psql -v ON_ERROR_STOP=1 -q -f "$f"; done
+          psql -v ON_ERROR_STOP=1 -q -f staging_data.sql
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      # Same tests, but the server reads the single aSTEP schema (what k8s/web.yaml deploys with).
+      - name: Test against the aSTEP single-schema layout
+        run: npm test
+        env:
+          DB_SCHEMA: similar_trajectory_retrieval_group12
+
   # The pytest tests of each model (models/<model>/tests) run against the same PostGIS image and schemas as
   # docker-compose.yml (empty; every test adds and removes its own data). One job per model, because each model
   # has its own Python packages. TrajCL also runs its smoke test of the whole pipeline.

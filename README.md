@@ -20,9 +20,9 @@ Nothing has to be installed for this. The rest of this README is only needed to 
 | `models/TSMini`, `models/TrajCL`, `models/ConvTraj` | The three models, adapted to read from and write to the database |
 | `models/scripts/` | Ground truth, querying and comparison of the models |
 | `models/results/` | Comparison results and plots |
-| `database/` | Database schema (`db/init/*.sql`) and the dump script |
-| `kubernetes/` | Deployment on the aSTEP server |
-| `models/mapmatching/`, `elessar/` | Earlier experiments: FMM map matching and the previous group's Elessar |
+| `database/` | Database schema (`db/init/*.sql`), the dump script, and the single-schema layout used on aSTEP's shared database (`astep/`) |
+| `kubernetes/` | Deployment of the demo on the aSTEP server (`k8s/web.yaml`) |
+| `models/mapmatching/` | Earlier experiment: FMM map matching |
 
 ## Run it locally
 
@@ -56,7 +56,9 @@ npm start
 Open <http://localhost:3000>.
 
 Useful Docker commands: `docker compose down` stops the database (data is kept), `docker compose down -v` also
-deletes the data. If port 5433 is taken, copy `.env.example` to `.env` and change `DB_PORT`.
+deletes the data. If port 5433 is taken, copy `.env.example` to `.env` and change `DB_PORT`. The demo and the models
+connect to `localhost:5433` by default; set the `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE`
+environment variables to use another database.
 
 ## The database
 
@@ -70,11 +72,16 @@ All data and results live in the database: the models read their input from it a
 | | `trajcl.test_trajectory` | TrajCL's robustness test sets (downsampled and distorted trajectories) |
 | | `convtraj.input_row` | The order ConvTraj reads the trajectories in (train, then query, then the rest) |
 
-Each model schema has a search function. For example, the 10 trajectories most similar to trajectory 5:
+Each model is trained once per measure (Fréchet, Hausdorff and DTW), and each model schema has a search function.
+For example, the 10 trajectories most similar to trajectory 5 with the TSMini model trained on Fréchet:
 
 ```sql
-SELECT * FROM tsmini.similar('beijing_20200', 5, 10);
+SELECT * FROM tsmini.similar('beijing_20200', 5, 10, 'beijing_20200_trajsimi_TSMini_frechet_best.pt');
 ```
+
+Always give the model name (the last argument): without it, TSMini and TrajCL pick the first model alphabetically,
+which is the DTW model. Open a SQL prompt with `docker compose exec db psql -U str -d trajectories`, or use any
+PostgreSQL client on `localhost:5433`.
 
 TSMini and TrajCL compare embeddings with L1 distance, and ConvTraj with L2, because that is what each model was trained with.
 
@@ -111,7 +118,7 @@ python models/scripts/query_models.py --model tsmini --idx 210              # on
 
 ## Tests
 
-The pytest tests run automatically in GitHub Actions on every pull request (`.github/workflows/ci.yml`); the demo's tests do not yet.
+All tests run automatically in GitHub Actions on every pull request (`.github/workflows/ci.yml`).
 To run them locally, start the database first (`docker compose up -d db`):
 
 | What | Run from | Command |
@@ -121,5 +128,7 @@ To run them locally, start the database first (`docker compose up -d db`):
 
 ## Deployment
 
-The server setup (Kubernetes on `cs-astep02`, namespace `project-5-str`) is described in
-[kubernetes/k8s/README.md](kubernetes/k8s/README.md).
+Every push to main builds the demo (`web/`) and deploys it to the aSTEP server with `.github/workflows/deploy.yml`
+and `kubernetes/k8s/web.yaml`. This only runs in the astep-aau copy of the repository. On aSTEP's shared database
+all tables live in one schema, `similar_trajectory_retrieval_group12`; see
+[database/astep/README.md](database/astep/README.md).

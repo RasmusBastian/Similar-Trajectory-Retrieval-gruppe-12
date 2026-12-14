@@ -8,6 +8,17 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <nav class="hub" id="hub" aria-label="aSTEP projects">
+    <div class="hub-top">
+      <a class="hub-brand" id="hub-home" href="https://cs-astep02.srv.aau.dk/webapp" aria-label="aSTEP Project home">aSTEP</a>
+      <button type="button" class="hub-menu" id="hub-menu" aria-expanded="false" aria-controls="hub-list">Menu</button>
+    </div>
+    <div class="hub-list" id="hub-list">
+      <p class="hub-label">Projects</p>
+      <ul id="hub-groups"></ul>
+    </div>
+  </nav>
+
   <aside class="panel">
     <header>
       <h1>Similar Trajectory Retrieval</h1>
@@ -76,6 +87,7 @@
   <main id="map" aria-label="Map"></main>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <script src="hub.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

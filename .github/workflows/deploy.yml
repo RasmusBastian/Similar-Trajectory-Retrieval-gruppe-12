@@ -1,0 +1,55 @@
+# Builds the demo UI (web/) and deploys it to https://cs-astep02.srv.aau.dk/similar-trajectories/
+# on every push to main. Only runs in the astep-aau copy of the repo: the server's runner only
+# serves astep-aau repos, so in a fork the deploy job would wait forever.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  NAME: similar-trajectories
+  IMAGE: ghcr.io/astep-aau/similar-trajectories
+
+jobs:
+  build-and-push:
+    if: github.repository_owner == 'astep-aau'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: web
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
+
+  deploy:
+    needs: build-and-push
+    if: github.repository_owner == 'astep-aau'
+    runs-on: self-hosted
+    env:
+      KUBECONFIG: /etc/k3s-kubeconfig
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy
+        run: |
+          kubectl apply -f kubernetes/k8s/web.yaml
+          kubectl set image deployment/${{ env.NAME }} ${{ env.NAME }}=${{ env.IMAGE }}:${{ github.sha }} -n main
+          kubectl rollout status deployment/${{ env.NAME }} -n main --timeout=5m
