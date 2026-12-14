@@ -1,8 +1,7 @@
-# Runs the web and model tests on every push and pull request.
+# Runs the web and model tests on every pull request and every push to main.
 # Make it required for merging into main under Settings → Branches → Branch protection.
-# Kode køres når der pushes til main og pulles fra main
 # Web tests run against a small PostGIS fixture; the demo app normally uses the restored project database.
-# TrajCL smoke test checks the model pipeline with synthetic data in a PostGIS database.
+# Python tests run the pytest tests of TSMini, TrajCL and ConvTraj (and TrajCL's smoke test) against a PostGIS database.
 
 name: CI
 
@@ -79,11 +78,22 @@ jobs:
         env:
           DB_SCHEMA: similar_trajectory_retrieval_group12
 
-  # TrajCL reads and writes only the project database, so the smoke test runs against the same
-  # PostGIS image and schemas as docker-compose.yml (empty; the test adds and removes its own data).
-  trajcl:
-    name: TrajCL smoke test
+  # The pytest tests of each model (models/<model>/tests) run against the same PostGIS image and schemas as
+  # docker-compose.yml (empty; every test adds and removes its own data). One job per model, because each model
+  # has its own Python packages. TrajCL also runs its smoke test of the whole pipeline.
+  models:
+    name: Python tests (${{ matrix.model }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: TSMini
+            torch: "2.1.1"
+          - model: TrajCL
+            torch: "2.1.1"
+          - model: ConvTraj
+            torch: "2.5.1"
     services:
       db:
         image: imresamu/postgis:17-3.5
@@ -109,7 +119,7 @@ jobs:
       PGDATABASE: trajectories
     defaults:
       run:
-        working-directory: models/TrajCL
+        working-directory: models/${{ matrix.model }}
     steps:
       - uses: actions/checkout@v4
 
@@ -123,10 +133,18 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: models/TrajCL/requirements.txt
+          cache-dependency-path: models/${{ matrix.model }}/requirements.txt
 
+      # The CPU build of torch first: the runner has no GPU, and it is a much smaller download than the default
+      # CUDA build. requirements.txt then sees that torch is already installed.
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install torch==${{ matrix.torch }} --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt pytest
+
+      - name: Tests
+        run: python -m pytest -v
 
       - name: Smoke test
+        if: matrix.model == 'TrajCL'
         run: python smoke_test.py
