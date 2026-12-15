@@ -5,6 +5,12 @@
 const $ = (id) => document.getElementById(id);
 
 const COLORS = { query: "#111827", both: "#7c3aed", model: "#2563eb", truth: "#16a34a" };
+// Line thickness (pixels) and opacity on the map. Change them here to make the routes thicker or thinner.
+const LINE = {
+  result: { weight: 5, opacity: 0.8 },
+  query: { weight: 7, opacity: 0.9 },
+  highlighted: { weight: 9, opacity: 1 },
+};
 
 const state = {
   options: null,        // from GET /api/options
@@ -63,14 +69,14 @@ function drawResult(result, category) {
     if (seen.has(item.idx)) continue;
     seen.add(item.idx);
     const cat = category.get(item.idx);
-    const line = L.polyline(item.path, { color: COLORS[cat], weight: 3, opacity: 0.65 })
+    const line = L.polyline(item.path, { color: COLORS[cat], ...LINE.result })
       .bindTooltip(`Trajectory ${item.idx}`)
       .on("mouseover", () => highlight(item.idx, true))
       .on("mouseout", () => highlight(item.idx, false))
       .addTo(map);
     state.layers.set(item.idx, { line, category: cat });
   }
-  state.queryLayer = L.polyline(result.query.path, { color: COLORS.query, weight: 6, opacity: 0.9 })
+  state.queryLayer = L.polyline(result.query.path, { color: COLORS.query, ...LINE.query })
     .bindTooltip(`Query ${result.query.idx}`)
     .addTo(map);
   applyVisibility();
@@ -84,7 +90,7 @@ function drawResult(result, category) {
 function highlight(idx, on) {
   const layer = state.layers.get(idx);
   if (layer) {
-    layer.line.setStyle({ weight: on ? 6 : 3, opacity: on ? 1 : 0.65 });
+    layer.line.setStyle(on ? LINE.highlighted : LINE.result);
     if (on) layer.line.bringToFront();
     state.queryLayer?.bringToFront();
   }
@@ -120,7 +126,7 @@ function renderList(listEl, items, category, unit) {
 
 /**
  * Ground truth is in metres: "850 m" or "2.35 km".
- * Model (L1) distances have no unit and their size depends on the model (TSMini ~2, TrajCL ~0.03),
+ * Model distances (L1 or L2 between embeddings) have no unit and their size depends on the model (TSMini ~2, TrajCL ~0.03),
  * so we show 3 significant digits: 1.85, 0.0234, 12.3.
  */
 function formatDistance(value, unit) {
@@ -137,12 +143,12 @@ function renderResult(result) {
   $("overlap-text").textContent =
     `of the true top-${result.overlap.k} (${measureName}) found by ${modelName} · recall@${result.overlap.k} = ` +
     `${Math.round(result.overlap.recall * 100)}%`;
-  $("model-title").textContent = `${modelName} (L1)`;
+  $("model-title").textContent = `${modelName} (${result.embeddingDistance.toUpperCase()})`;
   $("truth-title").textContent = `${measureName} (true)`;
   $("checkpoint").textContent =
     `Query #${result.query.idx} (${result.query.split} split) · checkpoint ${result.checkpoint}`;
 
-  renderList($("model-list"), result.modelTopK, category, "l1");
+  renderList($("model-list"), result.modelTopK, category, result.embeddingDistance);
   renderList($("truth-list"), result.groundTruthTopK, category, "m");
   $("results").hidden = false;
   drawResult(result, category);

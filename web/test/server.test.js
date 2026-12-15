@@ -4,7 +4,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { app, db, validateSearch, overlap, toLatLon } from "../server.js";
+import { app, db, MODELS, validateSearch, overlap, toLatLon } from "../server.js";
 
 let server;
 let baseUrl;
@@ -158,6 +158,30 @@ test("search results are ranked 1..k, closest first, and never include the query
     const distances = list.map((r) => r.distance);
     assert.deepEqual(distances, [...distances].sort((a, b) => a - b));
     assert.ok(list.every((r) => r.idx !== query));
+  }
+});
+
+test("search ranks TSMini and TrajCL by L1 and ConvTraj by L2, the distance each model is trained with", async () => {
+  const query = await firstQueryId();
+  const expected = { tsmini: "l1", trajcl: "l1", convtraj: "l2" };
+
+  for (const [model, distance] of Object.entries(expected)) {
+    const { body } = await get(`/api/search?dataset=beijing_20200&model=${model}&measure=frechet&query=${query}&k=1`);
+    const top = body.modelTopK[0];
+
+    // Compute the distance ourselves from the two embeddings in the database
+    const table = MODELS.find((m) => m.id === model).table;
+    const { rows } = await db.query(
+      `SELECT idx, embedding FROM ${table} WHERE dataset = 'beijing_20200' AND model = $1 AND idx = ANY($2)`,
+      [body.checkpoint, [query, top.idx]]);
+    const a = rows.find((r) => r.idx === query).embedding;
+    const b = rows.find((r) => r.idx === top.idx).embedding;
+    const l1 = a.reduce((sum, x, i) => sum + Math.abs(x - b[i]), 0);
+    const l2 = Math.sqrt(a.reduce((sum, x, i) => sum + (x - b[i]) ** 2, 0));
+
+    assert.equal(body.embeddingDistance, distance);
+    const ours = distance === "l1" ? l1 : l2;
+    assert.ok(Math.abs(top.distance - ours) <= 1e-5 * ours, `${model}: ${top.distance} vs ${ours}`);
   }
 });
 
