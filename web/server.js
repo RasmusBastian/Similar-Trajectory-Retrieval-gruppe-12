@@ -21,11 +21,21 @@ export const TABLES = {
 
 // The models and ground-truth measures the UI can show.
 // "implemented: false" = shown in the UI as "coming soon" but cannot be picked yet.
+// "distance" is the embedding distance each model is trained with, and so the one we rank by:
+// TSMini and TrajCL use L1 (torch.cdist(..., p=1)), ConvTraj uses Euclidean/L2 (torch.cdist(..., p=2)).
 export const MODELS = [
-  { id: "tsmini", name: "TSMini", implemented: true, table: TABLES.embedding("tsmini") },
-  { id: "trajcl", name: "TrajCL", implemented: true, table: TABLES.embedding("trajcl") },
-  { id: "convtraj", name: "ConvTraj", implemented: true, table: TABLES.embedding("convtraj") },
+  { id: "tsmini", name: "TSMini", implemented: true, distance: "l1", table: TABLES.embedding("tsmini") },
+  { id: "trajcl", name: "TrajCL", implemented: true, distance: "l1", table: TABLES.embedding("trajcl") },
+  { id: "convtraj", name: "ConvTraj", implemented: true, distance: "l2", table: TABLES.embedding("convtraj") },
 ];
+
+// SQL for the distance between two embeddings, given as the columns a and b of unnest(...) AS u(a, b).
+// L1 = sum of absolute differences. L2 = square root of the sum of squared differences.
+const DISTANCE_SQL = {
+  l1: "sum(abs((a - b)::float8))",
+  l2: "sqrt(sum(((a - b)::float8) ^ 2))",
+};
+
 export const MEASURES = [
   { id: "frechet", name: "Fréchet" },
   { id: "hausdorff", name: "Hausdorff" },
@@ -159,7 +169,7 @@ app.get("/api/search", async (req, res) => {
   const error = validateSearch(params);
   if (error) return res.status(400).json({ error });
   const { dataset, model, measure, query, k } = params;
-  const table = MODELS.find((m) => m.id === model).table;
+  const { table, distance } = MODELS.find((m) => m.id === model);
 
   // 1. The query trajectory. It must be in the test split (see QUERY_SPLIT).
   const queryResult = await db.query(`
@@ -190,8 +200,8 @@ app.get("/api/search", async (req, res) => {
   }
   const checkpoint = checkpointResult.rows[0].model;
 
-  // 3. The model's top-k: the candidates whose embedding is closest to the query's (L1 distance =
-  //    sum of absolute differences of the numbers in the two embeddings).
+  // 3. The model's top-k: the candidates whose embedding is closest to the query's, measured with
+  //    the model's own distance (L1 or L2, see MODELS and DISTANCE_SQL).
   const modelResult = await db.query(`
     WITH q AS (
       SELECT embedding FROM ${table}
@@ -201,7 +211,7 @@ app.get("/api/search", async (req, res) => {
       WHERE dataset = $1 AND measure = $4 AND split = $5 AND idx <> $3
     ), ranked AS (
       SELECT e.idx,
-             (SELECT sum(abs(a - b)) FROM unnest(e.embedding, q.embedding) AS u(a, b))::float8 AS distance
+             (SELECT ${DISTANCE_SQL[distance]} FROM unnest(e.embedding, q.embedding) AS u(a, b)) AS distance
       FROM ${table} e
       JOIN candidate c ON c.idx = e.idx
       CROSS JOIN q
@@ -235,6 +245,7 @@ app.get("/api/search", async (req, res) => {
   const groundTruthTopK = toRanked(truthResult.rows);
   res.json({
     dataset, model, measure, checkpoint,
+    embeddingDistance: distance,
     query: { idx: query, split, path: toLatLon(geojson) },
     modelTopK,
     groundTruthTopK,
