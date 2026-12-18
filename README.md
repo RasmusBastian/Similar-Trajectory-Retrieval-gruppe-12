@@ -36,8 +36,8 @@ docker compose up -d db
 ```
 
 **2. Restore the data.** The data comes as one database dump of about 1.5 GB.
-*TODO: where to download the dump has not been decided yet.* Put the `.dump` file and its `.sha256` file in
-`database/shared/` and run:
+Which can be downloaded from here https://drive.google.com/drive/folders/1_5Q4qIzw_aeS8HECceUmjyPNy1MBkVhO?usp=sharing 
+* Put the `.dump` file in `database/shared/` and run:
 
 ```bash
 python database/scripts/database_dump.py restore database/shared/beijing_20200_<date>.dump
